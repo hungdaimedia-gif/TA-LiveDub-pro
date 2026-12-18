@@ -1,10 +1,35 @@
-# TA-LiveDub
+# TA-LiveDub Pro
 
-Lồng tiếng Việt cho video YouTube ngay trên trình duyệt Chrome. Extension đi kèm gửi phụ đề của video sang app; app
-dịch sang tiếng Việt bằng model AI chạy trên máy, tạo giọng đọc trước rồi phát đúng lúc theo video và hạ tiếng
-video gốc khi đang đọc. Có bản **Windows** và bản **Mac** (chip Apple).
+Phiên bản nâng cấp từ [TA-LiveDub](https://github.com/hungdaimedia-gif/TA-LiveDub) với **Audio Engine viết bằng Rust (`cpal`)**, **chuẩn hóa phát âm tiếng Anh cho TTS**, **tải & dịch nhanh link Facebook Reel / TikTok / YouTube ngắn**, và hỗ trợ nối trực tiếp **`Qwen4-35B-A3B-TMM5` (`tuminh_server.exe`)**.
 
-## Tính năng
+## Những nâng cấp mới trong bản Pro
+
+1. **Rust Audio Engine (`rust_audio/` → `talivedub/talivedub_audio_rs.pyd`):**
+   - Thay thế luồng phát `sounddevice` (dễ bị rè/underrun khi CPU bận dịch do Python GIL/GC) bằng **`cpal` native WASAPI** chạy không khóa (tự thích ứng số kênh & sample rate của thiết bị Windows).
+   - Thay `np.interp` tuyến tính bằng nội suy bậc 3 **Catmull-Rom** (resample `10s` audio `22kHz → 48kHz` trong `4.18ms` vs `7.86ms` Python, nhanh hơn `1.9×`) và `WSOLA` native trong Rust.
+   - Tích hợp **chuẩn hóa âm lượng (`RMS=0.14`)** + **`tanh` soft-limiter** giúp giọng đọc đồng đều và ấm hơn, không bị gắt/vỡ đỉnh sóng.
+2. **Tải & dịch nhanh link ngoài YouTube (`talivedub/url_extract.py` + `talivedub/ui_main.py`):**
+   - Thêm thanh **Dán link Facebook Reel / TikTok / YouTube ngắn** ngay trên màn hình chính: tự tải audio nhẹ qua `yt-dlp`, chuyển `16 kHz mono` bằng `ffmpeg`, và tách câu `.srt` bằng Whisper local (`$0`) để dịch & đọc ngay trong app.
+3. **Chuẩn hóa phát âm tiếng Anh cho TTS (`talivedub/voices.py`):**
+   - Tự động phiên âm các từ viết tắt & tên riêng (`OpenAI`, `Anthropic`, `Claude`, `API`, `token`, `MCP`...) qua `_normalize_tts_text()` trước khi gửi vào Piper/VieNeu, trong khi phụ đề `.srt` và giao diện vẫn giữ nguyên tiếng Anh chuẩn.
+4. **Kết nối `Qwen4-35B-A3B-TMM5` (`tuminh_server.exe` CUDA):**
+   - Đo thực tế `30` câu (`625s` ≈ `10m 25s` video YouTube) trên `RTX 3060 Ti 8 GB`:
+     - `Gemma 3 4B` (`llama-server` Vulkan): `61.87s` / lô 5 câu.
+     - `Gemma 4 E4B` (`llama-server` Vulkan): `624.55s` cho `30` câu (`1.0×` realtime).
+     - **`Qwen4-35B-A3B-TMM5 Q4`** (`tuminh_server.exe` CUDA, `--ctx 16384 --mtp-k 2`): **`119.45s`** cho `30` câu (**`5.23×` realtime** — nhanh hơn `5.23×`).
+   - Chọn chế độ **LM Studio** → điền `http://127.0.0.1:8092/v1` (model `qwen4_35b_a3b_q4`) để dùng.
+
+### Build lại Rust Audio Engine (Windows)
+```powershell
+cd rust_audio
+$env:PYO3_PYTHON = "..\.venv\Scripts\python.exe"
+cargo build --release
+Copy-Item "target\release\talivedub_audio_rs.dll" "..\talivedub\talivedub_audio_rs.pyd" -Force
+```
+
+---
+
+## Tính năng gốc của TA-LiveDub
 
 - **Lồng tiếng YouTube trong Chrome**: bấm một nút trên video có phụ đề (phụ đề tay hoặc phụ đề tự sinh).
   Câu bị YouTube cắt ngang khi xuống dòng được ghép lại thành câu trọn vẹn trước khi dịch và đọc.
