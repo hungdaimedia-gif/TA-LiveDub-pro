@@ -4,8 +4,14 @@ Bản Mac đổi tốc độ đọc bằng AVAudioUnitTimePitch (giữ cao độ
 ghép các khung 30 ms, mỗi khung dịch ±10 ms cho khớp sóng với khung trước → đọc nhanh/chậm mà không "giọng chuột".
 """
 import threading
+import time
 
 import numpy as np
+
+try:
+    from . import talivedub_audio_rs as _rs
+except ImportError:
+    _rs = None
 
 SR = 48_000   # mọi câu đổi về 48 kHz để bộ phát không phải mở lại luồng khi đổi giọng
 
@@ -16,6 +22,8 @@ def time_stretch(x: np.ndarray, rate: float, sr: int = SR) -> np.ndarray:
     """rate > 1: đọc nhanh hơn (ngắn lại), giữ cao độ."""
     if abs(rate - 1) < 0.02 or len(x) < sr // 10:
         return x
+    if _rs is not None:
+        return _rs.time_stretch(np.ascontiguousarray(x, dtype=np.float32), float(rate), int(sr))
     win = int(sr * 0.030)
     hop_out = win // 2
     hop_in = hop_out * rate
@@ -61,6 +69,8 @@ def time_stretch(x: np.ndarray, rate: float, sr: int = SR) -> np.ndarray:
 def resample(x: np.ndarray, sr_from: int, sr_to: int = SR) -> np.ndarray:
     if sr_from == sr_to or len(x) == 0:
         return x.astype(np.float32)
+    if _rs is not None:
+        return _rs.resample(np.ascontiguousarray(x, dtype=np.float32), int(sr_from), int(sr_to))
     n = int(round(len(x) * sr_to / sr_from))
     t = np.linspace(0, len(x) - 1, n)
     return np.interp(t, np.arange(len(x)), x).astype(np.float32)
@@ -113,11 +123,15 @@ class VoiceClip:
 # ======================================================================= bộ phát
 
 class ClipPlayer:
-    """Phát từng câu qua một luồng âm thanh mở sẵn (độ trễ thấp). `post(fn)` chuyển lời gọi về luồng giao diện."""
+    """Phát từng câu qua Rust cpal native audio (không GIL/GC) hoặc fallback sounddevice."""
 
     def __init__(self, post=lambda fn: fn()):
         self.post = post
         self._lock = threading.Lock()
+        self._rs_player = _rs.RustClipPlayer() if _rs is not None else None
+        self._rs_done_cb = None
+        if self._rs_player is not None:
+            threading.Thread(target=self._rs_poll_loop, daemon=True).start()
         self._stream = None
         self._device_name = None
         self._buf: np.ndarray | None = None
@@ -129,8 +143,22 @@ class ClipPlayer:
         self._token = 0
         self.output_latency = 0.05
 
+    def _rs_poll_loop(self):
+        while True:
+            time.sleep(0.015)
+            cb = None
+            with self._lock:
+                if self._rs_player is not None and self._rs_player.poll_done():
+                    cb, self._rs_done_cb = self._rs_done_cb, None
+            if cb:
+                self.post(cb)
+
     # ---------------------------------------------------------------- luồng âm thanh
     def warm_up(self):
+        if self._rs_player is not None:
+            self._rs_player.warm_up()
+            self.output_latency = float(self._rs_player.output_latency)
+            return
         try:
             self._ensure_stream()
         except Exception:   # noqa: BLE001
@@ -141,8 +169,8 @@ class ClipPlayer:
         if self._stream is not None and self._stream.active:
             return
         self._close_stream()
-        self._stream = sd.OutputStream(samplerate=SR, channels=1, dtype="float32", latency="low",
-                                       callback=self._callback)
+        self._stream = sd.OutputStream(samplerate=SR, channels=1, dtype="float32", latency="high",
+                                       blocksize=2048, callback=self._callback)
         self._stream.start()
         self.output_latency = float(self._stream.latency or 0.05)
         try:
@@ -161,6 +189,9 @@ class ClipPlayer:
 
     def check_device(self):
         """Gọi định kỳ khi không đọc: đổi loa ↔ tai nghe thì mở lại luồng theo thiết bị mặc định mới."""
+        if self._rs_player is not None:
+            self._rs_player.check_device()
+            return
         if self.is_playing:
             return
         try:
@@ -206,28 +237,49 @@ class ClipPlayer:
     # ---------------------------------------------------------------- điều khiển (luồng giao diện)
     @property
     def is_playing(self) -> bool:
+        if self._rs_player is not None:
+            return bool(self._rs_player.is_playing)
         return self._buf is not None
 
     @property
     def fading(self) -> bool:
+        if self._rs_player is not None:
+            return bool(self._rs_player.fading)
         return self._buf is not None and self._fade_total > 0
 
     @property
     def remaining(self) -> float:
+        if self._rs_player is not None:
+            return float(self._rs_player.remaining)
         b = self._buf
         return (len(b) - self._pos) / SR if b is not None else 0.0
 
     def set_volume(self, v: float):
+        if self._rs_player is not None:
+            self._rs_player.set_volume(float(v))
+            return
         self._gain = float(v)
 
     def play(self, clip: VoiceClip, rate: float, volume: float, on_done=None):
+        data = clip.at_rate(rate)
+        if self._rs_player is not None:
+            arr = np.ascontiguousarray(data, dtype=np.float32)
+            with self._lock:
+                old, self._rs_done_cb = self._rs_done_cb, on_done
+                ok = self._rs_player.play(arr, float(volume))
+            if old:
+                self.post(old)
+            if not ok and on_done:
+                with self._lock:
+                    self._rs_done_cb = None
+                self.post(on_done)
+            return
         try:
             self._ensure_stream()
         except Exception:   # noqa: BLE001
             if on_done:
                 self.post(on_done)
             return
-        data = clip.at_rate(rate)
         with self._lock:
             old, self._on_done = self._on_done, on_done
             self._buf, self._pos = data, 0
@@ -237,6 +289,16 @@ class ClipPlayer:
             self.post(old)
 
     def stop(self, fade: float = 0.0):
+        if self._rs_player is not None:
+            with self._lock:
+                self._rs_player.stop(float(fade))
+                if fade <= 0:
+                    done, self._rs_done_cb = self._rs_done_cb, None
+                else:
+                    done = None
+            if done:
+                self.post(done)
+            return
         with self._lock:
             if self._buf is None:
                 return

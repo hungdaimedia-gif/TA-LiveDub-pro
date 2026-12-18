@@ -25,3 +25,6 @@ settings.json
 # Ghi chú riêng cho Claude; file rác macOS
 CLAUDE.md
 .DS_Store
+rust_audio/target/
+*.pyd
+*.dll

@@ -27,6 +27,7 @@ from .setup_manager import is_installed as item_installed
 from .textutil import time_short
 from .ui_setup import SetupDialog
 from .ui_widgets import Card, SegmentedControl, ToggleSwitch, footnote, section
+from .url_extract import extract_srt_from_url
 from .voices import WindowsSynth
 
 IS_WINDOWS = sys.platform == "win32"
@@ -452,10 +453,21 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.status_label)
         lay.addWidget(self.stats_label)
 
-        # Phụ đề dán tay
+        # Phụ đề dán tay + Dịch nhanh từ link FB / TikTok / YouTube ngắn
         self.srt_box = QWidget()
         sl = QVBoxLayout(self.srt_box)
         sl.setContentsMargins(0, 0, 0, 0)
+        url_row = QHBoxLayout()
+        self.url_edit = QLineEdit()
+        self.url_edit.setPlaceholderText("Dán link Facebook Reel / TikTok / YouTube ngắn để tải audio & dịch nhanh…")
+        self.url_btn = QPushButton("Tải & Dịch link")
+        self.url_btn.setObjectName("primary")
+        self.url_btn.setEnabled(False)
+        self.url_edit.textChanged.connect(lambda t: self.url_btn.setEnabled(bool(t.strip())))
+        self.url_btn.clicked.connect(self._load_from_url)
+        url_row.addWidget(self.url_edit, 1)
+        url_row.addWidget(self.url_btn)
+        sl.addLayout(url_row)
         self.srt_text = QPlainTextEdit()
         self.srt_text.setPlaceholderText('Dán nội dung file .srt / .vtt vào đây… (hoặc mở YouTube trong Chrome và bấm '
                                          '"Lồng tiếng video này")')
@@ -1077,6 +1089,37 @@ class MainWindow(QMainWindow):
             self.srt_text.clear()
             self._pasting = False
             self._cues_dirty = True
+
+    def _load_from_url(self):
+        url = self.url_edit.text().strip()
+        if not url:
+            return
+        self.url_btn.setEnabled(False)
+        self.url_edit.setEnabled(False)
+        self.c.set_status("Đang xử lý link video…")
+
+        def worker():
+            try:
+                srt_text, title = extract_srt_from_url(
+                    url, on_status=lambda msg: self.c.post(lambda m=msg: self.c.set_status(m))
+                )
+                def apply_ok():
+                    self.url_edit.setEnabled(True)
+                    self.url_btn.setEnabled(True)
+                    if self.c.load_text(srt_text, title):
+                        self.url_edit.clear()
+                        self._pasting = False
+                        self._cues_dirty = True
+                self.c.post(apply_ok)
+            except Exception as exc:
+                err_msg = str(exc)
+                def apply_err():
+                    self.url_edit.setEnabled(True)
+                    self.url_btn.setEnabled(True)
+                    self.c.set_status(f"Lỗi tải/dịch link: {err_msg}")
+                self.c.post(apply_err)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _show_paste(self):
         self._pasting = True

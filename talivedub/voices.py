@@ -7,6 +7,7 @@ Giao thức máy chủ giọng (resources/tts/*_server.py): khởi động xong 
 import json
 import os
 import queue
+import re
 import struct
 import subprocess
 import sys
@@ -17,6 +18,21 @@ from pathlib import Path
 
 from .audio import SR, VoiceClip
 from .servers import NO_WINDOW
+
+_RULES_DIR = r"H:\HDS\apps\autovideoai\tools"
+if os.path.isdir(_RULES_DIR) and _RULES_DIR not in sys.path:
+    sys.path.insert(0, _RULES_DIR)
+try:
+    from tts_pronunciation_rules import normalize_for_tts as _base_normalize_for_tts
+except ImportError:
+    _base_normalize_for_tts = None
+
+
+def _normalize_tts_text(text: str) -> str:
+    s = _base_normalize_for_tts(text) if _base_normalize_for_tts else text
+    s = re.sub(r"\bClaude Code\b", "cờ lót Code", s)
+    s = re.sub(r"\bClaude\b", "cờ lót", s)
+    return s
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -106,7 +122,7 @@ class _SynthBase:
         while True:
             text, done = self._q.get()
             try:
-                clip = self._make(text)
+                clip = self._make(_normalize_tts_text(text))
             except Exception:   # noqa: BLE001
                 clip = None
             try:
