@@ -147,6 +147,7 @@ class _WS:
 
 class BridgeServer(QObject):
     video = Signal(dict)
+    video_url = Signal(dict)
     state = Signal(dict)
     gone = Signal(str)
     settings_changed = Signal(dict)
@@ -336,6 +337,12 @@ class BridgeServer(QObject):
                 return self._respond(sock, 400, {"error": "Thiếu videoId"}, o)
             self.video.emit(v)
             return self._respond(sock, 200, {"ok": True, "cues": len(v["cues"])}, o)
+        if (method, path) == ("POST", "/v1/video_url"):
+            vid, url = j.get("videoId"), j.get("url")
+            if not isinstance(vid, str) or not vid or not isinstance(url, str) or not url:
+                return self._respond(sock, 400, {"error": "Thiếu videoId hoặc url"}, o)
+            self.video_url.emit({"videoId": vid, "url": url, "title": j.get("title") or "Facebook Video"})
+            return self._respond(sock, 200, {"ok": True}, o)
         if (method, path) == ("POST", "/v1/state"):
             if s := parse_state(j):
                 self._got_state(s)

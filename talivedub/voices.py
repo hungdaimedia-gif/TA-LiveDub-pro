@@ -86,6 +86,23 @@ _VIENEU = [
 VIENEU_VOICES = [Voice(n, n, f"{'Nam' if m else 'Nữ'} · {d}", m, {"voice": n}) for n, m, d in _VIENEU]
 
 
+_CUSTOM_NAMES = {
+    "pham_nhan_tu_tien": "Phàm Nhân Tu Tiên",
+    "hung_dai_startup": "Hùng Đại (Startup)",
+}
+
+
+def vieneu_voices(data: Path) -> list[Voice]:
+    custom: list[Voice] = []
+    cdir = data / "tts" / "custom_voices"
+    if cdir.is_dir():
+        for p in sorted(cdir.glob("*.npz")):
+            vid = f"custom:{p.stem}"
+            label = _CUSTOM_NAMES.get(p.stem, p.stem.replace("_", " ").title())
+            custom.append(Voice(vid, label, "Giọng mẫu tùy chỉnh", True, {"voice": vid}))
+    return custom + VIENEU_VOICES
+
+
 def _venv_python(data: Path, venv: str) -> Path:
     return data / "tts" / venv / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
 
@@ -151,7 +168,7 @@ class NeuralSynth(_SynthBase):
     def __init__(self, kind: str, roots: list[Path]):
         self.kind = kind
         self.data = voice_root(kind, roots)
-        self.voices = (piper_voices(self.data) if kind == "piper" else VIENEU_VOICES) if self.data else []
+        self.voices = (piper_voices(self.data) if kind == "piper" else vieneu_voices(self.data)) if self.data else []
         self.voice: Voice | None = self.voices[0] if self.voices else None
         self.proc: subprocess.Popen | None = None
         self._last_io = time.monotonic()

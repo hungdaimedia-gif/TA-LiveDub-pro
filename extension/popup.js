@@ -24,7 +24,7 @@ async function refresh() {
   $('pair').classList.toggle('hidden', !s.online || s.paired);
   $('yt').classList.toggle('hidden', !s.onYouTube);
   $('notyt').classList.toggle('hidden', s.onYouTube);
-  $('langRow').classList.toggle('hidden', !s.onYouTube);
+  $('langRow').classList.toggle('hidden', !s.onYouTube || s.onFacebook);
   $('auto').checked = s.autoDub !== false;
   $('panel').checked = s.showPanel !== false;
   showProgress(s.dubbing ? s.progress : null);
@@ -32,7 +32,7 @@ async function refresh() {
   dubbing = s.dubbing;
   $('dub').textContent = dubbing ? 'Dừng lồng tiếng' : 'Lồng tiếng video này';
   $('dub').className = dubbing ? 'stop' : 'primary';
-  $('title').textContent = dubbing && s.title ? s.title : 'Video YouTube đang mở';
+  $('title').textContent = dubbing && s.title ? s.title : (s.onFacebook ? 'Video web đang mở' : 'Video YouTube đang mở');
   if (typeof s.duckVolume === 'number') {
     $('duck').value = Math.round(s.duckVolume * 100);
     $('duckVal').textContent = `${$('duck').value}%`;
@@ -75,8 +75,9 @@ $('dub').addEventListener('click', async () => {
   } else {
     $('status').textContent = 'Đang lấy phụ đề…';
     const r = await ask({ type: 'dub', tabId, lang: $('lang').value });
-    if (!r) $('status').textContent = 'Tab chưa sẵn sàng, hãy tải lại trang YouTube.';
+    if (!r) $('status').textContent = 'Tab chưa sẵn sàng, hãy tải lại trang.';
     else if (!r.ok) $('status').textContent = r.text;
+    else if (r.mode === 'url') $('status').textContent = 'Đã gửi link video sang app. Đang tải audio & tách phụ đề…';
     else if (!r.cues) $('status').textContent = r.note || 'Video không có phụ đề.';
     else $('status').textContent = `Đã gửi ${r.cues} dòng phụ đề (${r.lang}${r.kind === 'asr' ? ', tự sinh' : ''}). App đang dịch…`;
   }

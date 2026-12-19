@@ -1159,28 +1159,31 @@ class MainWindow(QMainWindow):
     def _on_cues_changed(self):
         self._cues_dirty = True
 
-    def _cue_text(self, i: int, cue) -> str:
+    def _cue_text(self, i: int, cue, translating: bool = False) -> str:
         if cue.state == SKIPPED:
             vi = "(không đọc)"
         elif cue.state == PENDING or cue.translation is None:
-            vi = "…"
+            vi = "… (đang dịch)" if translating else "…"
         else:
             vi = self.c.display_text(cue) or ""
         return f"{time_short(cue.start)}   {cue.source}\n→ {vi}"
 
-    def _sync_cue_list(self):
+    def _sync_cue_list(self, tr: set[int] | None = None):
         cues = self.c.cues
+        if tr is None:
+            tr = self.c.translating_indices
         lst = self.cue_list
         if len(cues) != self._cue_count:
             self._cue_count = len(cues)
             self._last_speaking = None
+            self._last_translating = set()
             lst.clear()
             for i, cue in enumerate(cues):
-                lst.addItem(QListWidgetItem(self._cue_text(i, cue)))
+                lst.addItem(QListWidgetItem(self._cue_text(i, cue, i in tr)))
         else:
             for i, cue in enumerate(cues):
                 it = lst.item(i)
-                t = self._cue_text(i, cue)
+                t = self._cue_text(i, cue, i in tr)
                 if it.text() != t:
                     it.setText(t)
         show_list = bool(cues) and not self._pasting
@@ -1189,19 +1192,32 @@ class MainWindow(QMainWindow):
 
     def _refresh_live(self):
         c = self.c
-        if self._cues_dirty:
+        tr = c.translating_indices
+        last_tr = getattr(self, "_last_translating", set())
+        if self._cues_dirty or tr != last_tr:
             self._cues_dirty = False
-            self._sync_cue_list()
-        # Câu đang đọc: tô vàng nhạt và cuộn tới.
+            self._sync_cue_list(tr)
+        # Câu đang đọc: tô vàng nhạt; câu đang dịch: tô xanh dương nhạt.
         sp = c.speaking_index
-        if sp != self._last_speaking:
-            if self._last_speaking is not None and self._last_speaking < self.cue_list.count():
-                self.cue_list.item(self._last_speaking).setBackground(QBrush())
-            if sp is not None and sp < self.cue_list.count():
-                it = self.cue_list.item(sp)
-                it.setBackground(QBrush(QColor(240, 162, 74, 60)))
-                self.cue_list.scrollToItem(it, QListWidget.PositionAtCenter)
+        if sp != self._last_speaking or tr != last_tr:
+            affected = set(last_tr) | tr
+            if self._last_speaking is not None:
+                affected.add(self._last_speaking)
+            if sp is not None:
+                affected.add(sp)
+            for idx in affected:
+                if 0 <= idx < self.cue_list.count():
+                    it = self.cue_list.item(idx)
+                    if idx == sp:
+                        it.setBackground(QBrush(QColor(240, 162, 74, 65)))
+                    elif idx in tr:
+                        it.setBackground(QBrush(QColor(66, 165, 245, 50)))
+                    else:
+                        it.setBackground(QBrush())
+            if sp != self._last_speaking and sp is not None and sp < self.cue_list.count():
+                self.cue_list.scrollToItem(self.cue_list.item(sp), QListWidget.PositionAtCenter)
             self._last_speaking = sp
+            self._last_translating = set(tr)
         now, dur = c.clock.time(), c.duration
         self.time_label.setText(f"{time_short(now)} / {time_short(dur)}")
         if not self._dragging:

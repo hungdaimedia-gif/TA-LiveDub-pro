@@ -40,6 +40,15 @@ class CueStore:
             c.id = i
         self._ends = [c.end for c in self.cues]   # thời gian không đổi sau khi nạp
 
+    def append_cues(self, new_cues: list[Cue]):
+        """Nối thêm câu mới (cho video dài tách phụ đề theo từng đoạn)."""
+        start_id = len(self.cues)
+        ordered = sorted(new_cues, key=lambda c: c.start)
+        for i, c in enumerate(ordered):
+            c.id = start_id + i
+            self.cues.append(c)
+            self._ends.append(c.end)
+
     def __len__(self):
         return len(self.cues)
 

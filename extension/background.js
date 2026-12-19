@@ -3,6 +3,7 @@ const APP = 'http://127.0.0.1:38600';
 const WS_URL = 'ws://127.0.0.1:38600/v1/ws';
 
 const ports = new Map();   // tabId → port của content script
+const portKinds = new Map(); // tabId → 'yt' | 'fb'
 let activeTab = null;      // tab đang lồng tiếng
 let ws = null;
 let wsRetry = null;
@@ -97,9 +98,10 @@ function sendState(s) {
 // --- Tab YouTube ---
 
 chrome.runtime.onConnect.addListener((port) => {
-  if (port.name !== 'yt' || !port.sender || !port.sender.tab) return;
+  if ((port.name !== 'yt' && port.name !== 'fb') || !port.sender || !port.sender.tab) return;
   const tabId = port.sender.tab.id;
   ports.set(tabId, port);
+  portKinds.set(tabId, port.name);
   openSocket();
   port.onMessage.addListener(async (m) => {
     switch (m.type) {
@@ -116,6 +118,21 @@ chrome.runtime.onConnect.addListener((port) => {
         title = m.payload.title || '';
         try {
           const r = await api('/v1/video', m.payload);
+          if (r.status === 401) lastStatus = 'Chưa ghép đôi với app.';
+        } catch (_) {
+          lastStatus = 'Chưa mở app TA-LiveDub.';
+        }
+        break;
+      }
+      case 'video_url': {
+        if (activeTab !== null && activeTab !== tabId) {
+          const old = ports.get(activeTab);
+          if (old) { try { old.postMessage({ type: 'stop', reqId: 0 }); } catch (_) {} }
+        }
+        activeTab = tabId;
+        title = m.payload.title || '';
+        try {
+          const r = await api('/v1/video_url', m.payload);
           if (r.status === 401) lastStatus = 'Chưa ghép đôi với app.';
         } catch (_) {
           lastStatus = 'Chưa mở app TA-LiveDub.';
@@ -148,6 +165,7 @@ chrome.runtime.onConnect.addListener((port) => {
   });
   port.onDisconnect.addListener(() => {
     ports.delete(tabId);
+    portKinds.delete(tabId);
     if (tabId === activeTab) {
       activeTab = null;
       api('/v1/gone', { videoId: '' }).catch(() => {});
@@ -183,6 +201,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           duckVolume: h.info.duckVolume,
           socket: !!(ws && ws.readyState === WebSocket.OPEN),
           onYouTube: ports.has(msg.tabId),
+          onFacebook: portKinds.get(msg.tabId) === 'fb',
           dubbing: activeTab === msg.tabId,
           title,
           status: lastStatus || h.info.status || '',

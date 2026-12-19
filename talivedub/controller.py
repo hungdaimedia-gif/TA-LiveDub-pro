@@ -28,6 +28,7 @@ from .textutil import (Fragment, WordFilter, is_line_level, is_sound_tag, merge_
 from .translator import (AnthropicTranslator, BATCH_SIZE, CONTEXT_SIZE, BatchTranslator, Cancelled,
                          OpenAICompatibleTranslator, TranslatorError)
 from .remote_dub import RemoteLink, RemoteSynth, RemoteTranslator
+from .url_extract import extract_srt_from_url, stream_srt_from_url
 from .voices import NeuralSynth, WindowsSynth
 
 _LOG_LOCK = threading.Lock()
@@ -125,7 +126,9 @@ class Controller(QObject):
         sch.resume_video = self._scheduler_resume
 
         b = self.bridge
+        self._fb_loading_vid = None
         b.video.connect(self._handle_video)
+        b.video_url.connect(self._handle_video_url)
         b.state.connect(self._handle_state)
         b.gone.connect(self._handle_gone)
         b.settings_changed.connect(self._bridge_settings)
@@ -185,6 +188,12 @@ class Controller(QObject):
     @property
     def translated_count(self) -> int:
         return self.store.translated_count if self.store else 0
+
+    @property
+    def translating_indices(self) -> set[int]:
+        with self.lock:
+            g = self.translate_gen
+            return {k for k, v in self.in_flight.items() if v == g}
 
     @property
     def duration(self) -> float:
@@ -394,8 +403,9 @@ class Controller(QObject):
             return
         bt = BatchTranslator(translator, self.source_language, s.name_list, s.live_filter)
         started = time.monotonic()
+        n_workers = 1 if s.tier == "lan" else self.TRANSLATE_WORKERS
         workers = [threading.Thread(target=self._translate_worker, args=(gen, cancel, bt, w), daemon=True)
-                   for w in range(self.TRANSLATE_WORKERS)]
+                   for w in range(n_workers)]
         for w in workers:
             w.start()
         for w in workers:
@@ -403,6 +413,9 @@ class Controller(QObject):
         if gen == self.translate_gen and not cancel.is_set():
             def finished():
                 self.is_translating = False
+                if any(c.state == PENDING and not is_sound_tag(c.source) for c in store.cues):
+                    self.start_translation()
+                    return
                 self.status = f"Đã dịch xong {store.translated_count}/{len(store)} câu trong {time.monotonic() - started:.1f} s."
             self.post(finished)
 
@@ -424,7 +437,7 @@ class Controller(QObject):
         far = self.s.tier == "lan" or self._translating_remote
         if self.source == "chrome" and not far and (i < frm or store[i].start > t + self.TRANSLATE_AHEAD):
             return "wait"
-        fresh = i >= frm and (i == frm or not store[i - 1].is_translated)   # mới mở / vừa tua → lô nhỏ, nghe sớm
+        fresh = i == frm   # chỉ lô đầu ngay tại vị trí phát dùng lô nhỏ để nghe sớm; các lô sau gộp đủ BATCH_SIZE
         size = 4 if fresh else BATCH_SIZE
         batch, j = [], i
         while j < n and open_(j) and len(batch) < size:
@@ -852,6 +865,126 @@ class Controller(QObject):
             self.s.duck_volume = min(max(float(v), 0.0), 1.0)
             self.apply_settings()
 
+    def _fb_status(self, vid: str, msg: str):
+        if self.source == "chrome" and self.chrome_video_id == vid:
+            self.status = msg
+            self.changed.emit()
+
+    def _handle_video_url(self, v: dict):
+        vid = v["videoId"]
+        if self.source == "chrome" and self.chrome_video_id == vid and (self.store or self._fb_loading_vid == vid):
+            return
+        self._leave_chrome()
+        self.source = "chrome"
+        self.chrome_video_id = vid
+        self._fb_loading_vid = vid
+        self.title = v["title"]
+        self.status = "Đang kiểm tra bộ nhớ đệm / tải audio Facebook…"
+        self.changed.emit()
+        url = v["url"]
+        fallback_title = v["title"]
+        safe_vid = re.sub(r"[^A-Za-z0-9_.-]+", "_", vid)[:80]
+        srt_cache = cache_dir() / "url_srt" / f"{safe_vid}.json"
+        debug_log(f"bridge: video_url {vid} -> {url}")
+
+        def worker():
+            try:
+                if srt_cache.exists():
+                    try:
+                        cached = json.loads(srt_cache.read_text("utf-8"))
+                        srt_text = cached.get("srt") or ""
+                        ext_title = cached.get("title") or ""
+                        if srt_text:
+                            def apply_cached():
+                                if self.source != "chrome" or self.chrome_video_id != vid:
+                                    return
+                                self._fb_loading_vid = None
+                                parsed = parse_captions(srt_text)
+                                if not parsed:
+                                    self.status = "Không tách được lời thoại từ video Facebook này."
+                                    self.changed.emit()
+                                    return
+                                self.video_language = None
+                                cues = [Cue(i, a, b, t) for i, (a, b, t) in enumerate(parsed)]
+                                self._load(cues, f"fb-{vid}", ext_title or fallback_title)
+                                self.start_hold = True
+                                self.hold_paused_at = None
+                                st = self.bridge.last_state
+                                if st and st["videoId"] == vid:
+                                    self._handle_state(st)
+                                self.changed.emit()
+
+                            self.post(apply_cached)
+                            return
+                    except (OSError, ValueError):
+                        pass
+
+                def on_chunk(chunk_srt: str, ext_title: str, is_final: bool, full_srt: str):
+                    if is_final and full_srt:
+                        try:
+                            srt_cache.parent.mkdir(parents=True, exist_ok=True)
+                            srt_cache.write_text(
+                                json.dumps({"videoId": vid, "title": ext_title, "srt": full_srt}, ensure_ascii=False),
+                                "utf-8",
+                            )
+                        except OSError:
+                            pass
+
+                    def apply_chunk():
+                        if self.source != "chrome" or self.chrome_video_id != vid:
+                            return
+                        if is_final:
+                            self._fb_loading_vid = None
+                            if not self.store:
+                                self.status = "Không tách được lời thoại từ video Facebook này."
+                            self.changed.emit()
+                            return
+                        parsed = parse_captions(chunk_srt)
+                        if not parsed:
+                            return
+                        new_cues = [Cue(0, a, b, t) for a, b, t in parsed]
+                        if self.store is None:
+                            self.video_language = None
+                            self._load(new_cues, f"fb-{vid}", ext_title or fallback_title)
+                            self.start_hold = True
+                            self.hold_paused_at = None
+                            st = self.bridge.last_state
+                            if st and st["videoId"] == vid:
+                                self._handle_state(st)
+                            self.changed.emit()
+                        else:
+                            for c in new_cues:
+                                if c.state == PENDING and is_sound_tag(c.source):
+                                    c.state = SKIPPED
+                            with self.lock:
+                                self.store.append_cues(new_cues)
+                            self.cues_changed.emit()
+                            if not self.is_translating:
+                                self.start_translation()
+                            self.changed.emit()
+
+                    self.post(apply_chunk)
+
+                stream_srt_from_url(
+                    url,
+                    on_chunk=on_chunk,
+                    on_status=lambda msg: self.post(lambda m=msg: self._fb_status(vid, m)),
+                    should_stop=lambda: self.source != "chrome" or self.chrome_video_id != vid,
+                )
+            except Exception as exc:
+                err_msg = str(exc)
+
+                def apply_err():
+                    if self.source == "chrome" and self.chrome_video_id == vid:
+                        self._fb_loading_vid = None
+                        if not self.store:
+                            self.status = f"Lỗi tải/dịch Facebook: {err_msg}"
+                            self.changed.emit()
+
+                self.post(apply_err)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _handle_video(self, v: dict):
         self.source = "chrome"
         if not v["cues"]:
@@ -911,6 +1044,7 @@ class Controller(QObject):
         self.scheduler.store = None
         self.clock.set(self.clock.time(), False, self.clock.rate)
         self.chrome_video_id = None
+        self._fb_loading_vid = None
         self.start_hold = False
         self.hold_paused_at = None
         self._unduck(0)
