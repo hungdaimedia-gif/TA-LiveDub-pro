@@ -1,5 +1,5 @@
 // Giao diện bản thử, dựng theo talivedub/ui_main.py. Lệnh Rust gọi qua window.__TAURI__ (withGlobalTauri).
-// Phần đã nối với lõi: âm lượng, tốc độ đọc, nghe thử giọng, nút ▶, thông tin loa.
+// Phần đã nối với lõi: âm lượng, tốc độ đọc, giọng Piper/VieNeu đã cài, nút ▶, thông tin loa.
 // Phần còn lại (dịch, extension, máy ngoài…) mới là giao diện, chưa nối.
 const { invoke } = window.__TAURI__.core;
 const { open } = window.__TAURI__.dialog;
@@ -29,7 +29,7 @@ SAMPLE.forEach(([t, src, vi], i) => {
   li.innerHTML = `<span class="t">${clock(t)}</span><span class="src"></span><span class="vi"></span>`;
   li.querySelector(".src").textContent = src;
   li.querySelector(".vi").textContent = vi;
-  li.addEventListener("click", () => playClip(i));
+  li.addEventListener("click", () => sayCue(i));
   list.appendChild(li);
 });
 
@@ -54,12 +54,14 @@ $("vol").addEventListener("input", (e) => {
 $("duck").addEventListener("input", (e) => ($("duck-val").textContent = `${Math.round(e.target.value * 100)}%`));
 $("rate").addEventListener("input", (e) => ($("rate-val").textContent = `×${fmt(e.target.value)}`));
 
-// ---------- lõi âm thanh ----------
-let clipLoaded = false;
+// ---------- lõi âm thanh và giọng đọc ----------
 let total = 0;
 let speaking = -1;
+let catalog = null;
+let busy = false;
 
 function showError(el, msg) { el.textContent = msg || ""; el.hidden = !msg; }
+const setStatus = (t) => ($("status").textContent = t);
 
 function renderDevice(st) {
   const d = st.device;
@@ -73,37 +75,121 @@ async function checkDevice() {
   try { renderDevice(await invoke("audio_info")); } catch (e) { showError($("dev-error"), String(e)); }
 }
 
-function setClip(c) {
-  clipLoaded = true;
-  $("clip").textContent = `${c.name} · ${fmt(c.duration, 1)} giây · ${c.sample_rate.toLocaleString("vi-VN")} Hz`;
+function engineInfo() {
+  return catalog?.engines.find((e) => e.id === $("engine").value);
 }
 
-async function playClip(i) {
-  showError($("play-error"), "");
-  if (!clipLoaded) setClip(await invoke("use_test_tone"));
+function fillVoices(pref) {
+  const sel = $("voice");
+  sel.innerHTML = "";
+  const e = engineInfo();
+  if (!e || !e.available) {
+    sel.disabled = true;
+    $("voice-note").textContent = e ? `Chưa cài ${e.title} trên máy này.` : "Không tìm thấy giọng nào.";
+    $("btn-say").disabled = true;
+    return;
+  }
+  sel.disabled = false;
+  $("btn-say").disabled = false;
+  for (const [male, head] of [[true, "Nam"], [false, "Nữ"]]) {
+    const group = e.voices.filter((v) => v.male === male);
+    if (!group.length) continue;
+    const og = document.createElement("optgroup");
+    og.label = head;
+    for (const v of group) {
+      const o = document.createElement("option");
+      o.value = v.id;
+      o.textContent = v.detail ? `${v.name} — ${v.detail}` : v.name;
+      og.appendChild(o);
+    }
+    sel.appendChild(og);
+  }
+  if (pref && e.voices.some((v) => v.id === pref)) sel.value = pref;
+  const note = e.id === "vieneu" ? "Lần đọc đầu VieNeu cần nạp model, có thể mất tới 1 phút." : "Piper nạp nhanh, vài giây là đọc.";
+  $("voice-note").textContent = `${e.voices.length} giọng · ${e.data_dir} · ${note}`;
+}
+
+async function loadCatalog() {
   try {
-    const r = await invoke("play", { rate: Number($("rate").value), volume: Number($("vol").value), normalize: true });
-    total = r.output_seconds;
-    speaking = i;
-    $("t-total").textContent = `${fmt(r.resample_ms + r.stretch_ms + r.normalize_ms, 1)} ms`;
-    [...list.children].forEach((li, k) => li.classList.toggle("speaking", k === i));
-    $("btn-play").textContent = "❚❚";
+    catalog = await invoke("voice_catalog");
   } catch (e) {
-    showError($("play-error"), String(e));
+    $("voice-note").textContent = String(e);
+    return;
+  }
+  const sel = $("engine");
+  sel.innerHTML = "";
+  for (const e of catalog.engines) {
+    const o = document.createElement("option");
+    o.value = e.id;
+    o.textContent = e.available ? e.title : `${e.title} (chưa cài)`;
+    sel.appendChild(o);
+  }
+  const want = catalog.selected_engine;
+  const first = catalog.engines.find((e) => e.id === want && e.available) || catalog.engines.find((e) => e.available) || catalog.engines[0];
+  sel.value = first.id;
+  fillVoices(first.id === "piper" ? catalog.selected_piper : catalog.selected_vieneu);
+}
+$("engine").addEventListener("change", () => fillVoices($("engine").value === "piper" ? catalog?.selected_piper : catalog?.selected_vieneu));
+
+function markCue(i, cls) {
+  [...list.children].forEach((li, k) => {
+    li.classList.toggle("speaking", cls === "speaking" && k === i);
+    li.classList.toggle("loading", cls === "loading" && k === i);
+  });
+}
+
+async function say(text, cueIndex = -1) {
+  if (busy) return;
+  const e = engineInfo();
+  if (!e || !e.available) { showError($("play-error"), "Chưa có bộ đọc nào đã cài."); return; }
+  busy = true;
+  $("btn-say").classList.add("busy");
+  showError($("play-error"), "");
+  if (cueIndex >= 0) markCue(cueIndex, "loading");
+  setStatus(`Đang tạo giọng bằng ${e.title}…`);
+  try {
+    const r = await invoke("speak", {
+      engine: e.id, voice: $("voice").value, text,
+      rate: Number($("rate").value), volume: Number($("vol").value),
+    });
+    total = r.output_seconds;
+    speaking = cueIndex;
+    if (cueIndex >= 0) markCue(cueIndex, "speaking");
+    $("btn-play").textContent = "❚❚";
+    const load = r.load_ms > 0 ? ` · nạp máy chủ ${fmt(r.load_ms / 1000, 1)} giây` : "";
+    $("t-synth").textContent = `${fmt(r.synth_ms, 0)} ms${load}`;
+    $("t-total").textContent = `${fmt(r.dsp_ms, 1)} ms`;
+    setStatus(`Đang đọc ${fmt(r.output_seconds, 1)} giây giọng (${fmt(r.source_seconds, 1)} giây gốc × ${fmt($("rate").value)})`);
+  } catch (err) {
+    showError($("play-error"), String(err));
+    setStatus("Không đọc được câu này");
+    markCue(-1);
+  } finally {
+    busy = false;
+    $("btn-say").classList.remove("busy");
   }
 }
 
+function sayCue(i) { say(SAMPLE[i][2], i); }
+
+$("btn-say").addEventListener("click", () => say($("say").value));
 $("btn-open").addEventListener("click", async () => {
   const path = await open({ multiple: false, filters: [{ name: "Âm thanh WAV", extensions: ["wav"] }] });
   if (!path) return;
-  try { setClip(await invoke("load_wav", { path })); } catch (e) { showError($("play-error"), String(e)); }
+  try {
+    const c = await invoke("load_wav", { path });
+    const r = await invoke("play", { rate: Number($("rate").value), volume: Number($("vol").value), normalize: true });
+    total = r.output_seconds;
+    $("t-total").textContent = `${fmt(r.resample_ms + r.stretch_ms + r.normalize_ms, 1)} ms`;
+    setStatus(`Đang phát ${c.name}`);
+    $("btn-play").textContent = "❚❚";
+  } catch (e) { showError($("play-error"), String(e)); }
 });
-$("btn-tone").addEventListener("click", async () => setClip(await invoke("use_test_tone")));
 $("btn-recheck").addEventListener("click", checkDevice);
 $("btn-play").addEventListener("click", async () => {
   const st = await invoke("status");
   if (st.playing) invoke("stop", { fade: 0.25 });
-  else playClip(Math.max(0, speaking));
+  else sayCue(Math.max(0, speaking));
 });
 
 async function poll() {
@@ -116,11 +202,12 @@ async function poll() {
     } else {
       $("bar").style.width = "0";
       $("btn-play").textContent = "▶";
-      [...list.children].forEach((li) => li.classList.remove("speaking"));
+      if (!busy) [...list.children].forEach((li) => li.classList.remove("speaking"));
     }
     if (st.error) showError($("dev-error"), st.error);
   } catch (_) { /* cửa sổ đang đóng */ }
 }
 
 checkDevice();
+loadCatalog();
 setInterval(poll, 100);

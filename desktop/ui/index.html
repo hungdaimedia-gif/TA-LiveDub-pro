@@ -68,21 +68,20 @@
 
     <div class="section">Giọng đọc</div>
     <div class="card">
-      <div class="row spread"><span class="row-label">Bộ đọc</span>
-        <select><option>Neural cao cấp (VieNeu)</option><option>Neural nhanh (Piper)</option><option>Giọng hệ thống</option></select></div>
-      <div class="row spread"><span class="row-label">Giọng</span>
-        <select><option>Ngọc Huyền — Nữ, miền Bắc</option><option>Quang Huy — Nam, miền Bắc</option></select></div>
+      <div class="row spread"><span class="row-label">Bộ đọc</span><select id="engine"></select></div>
+      <div class="row spread"><span class="row-label">Giọng</span><select id="voice"></select></div>
       <div class="row">
         <div class="stack">
-          <span class="row-label">Câu dài hơn khe</span>
-          <select><option>Đọc nhanh hơn, tràn sang khoảng lặng</option><option>Cắt khi tới câu sau</option></select>
+          <span class="row-label">Câu đọc thử</span>
+          <textarea id="say" rows="3">Xin chào, đây là giọng đọc thử của TA-LiveDub, chạy trên lõi Rust mới.</textarea>
+          <div class="inline"><button class="primary small" id="btn-say">Đọc thử</button><span class="grow"></span><button class="plain" id="btn-open">Phát file WAV…</button></div>
+          <span class="caption" id="voice-note">Đang tìm giọng đã cài…</span>
         </div>
       </div>
       <div class="row last">
         <div class="stack">
-          <span class="row-label">Nghe thử giọng (lõi Rust)</span>
-          <div class="inline"><button id="btn-open">Chọn file WAV…</button><button id="btn-tone">Âm thử</button></div>
-          <span class="caption" id="clip">Chưa chọn file. Dùng WAV xuất từ Piper hoặc VieNeu.</span>
+          <span class="row-label">Câu dài hơn khe</span>
+          <select><option>Đọc nhanh hơn, tràn sang khoảng lặng</option><option>Cắt khi tới câu sau</option></select>
         </div>
       </div>
     </div>
@@ -92,7 +91,8 @@
     <div class="card">
       <div class="row spread"><span class="row-label">Loa</span><span class="value" id="dev-name">Đang mở…</span></div>
       <div class="row spread"><span class="row-label">Định dạng</span><span class="value" id="dev-fmt">–</span></div>
-      <div class="row spread"><span class="row-label">Xử lý lần phát cuối</span><span class="value mono" id="t-total">–</span></div>
+      <div class="row spread"><span class="row-label">Tạo giọng</span><span class="value mono" id="t-synth">–</span></div>
+      <div class="row spread"><span class="row-label">Co giãn + chuẩn hoá</span><span class="value mono" id="t-total">–</span></div>
       <div class="row last"><button class="plain" id="btn-recheck">Kiểm tra lại loa</button></div>
     </div>
     <p class="error footnote" id="dev-error" hidden></p>
@@ -104,7 +104,7 @@
     <h1 class="large-title">Lồng tiếng Việt</h1>
     <div class="video-title">How transformers work, explained visually</div>
     <div class="status" id="status">Đã dịch 12/12 câu · sẵn sàng đọc</div>
-    <div class="caption">Bản xem trước giao diện · danh sách câu là dữ liệu mẫu, nút ▶ phát giọng đã chọn qua lõi Rust</div>
+    <div class="caption">Bản thử · danh sách câu là dữ liệu mẫu, bấm một câu để nghe bản dịch bằng giọng đã chọn</div>
 
     <div class="url-row">
       <input placeholder="Dán link Facebook Reel / TikTok / YouTube ngắn để tải audio & dịch nhanh…">

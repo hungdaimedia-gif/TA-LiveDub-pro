@@ -58,11 +58,12 @@ body {
 .status-dot.ok { background: var(--green); box-shadow: 0 0 6px var(--green); }
 
 /* ---------- điều khiển ---------- */
-input:not([type]), input[type="text"], select {
+input:not([type]), input[type="text"], select, textarea {
   background: var(--fill); color: var(--text); border: none; border-radius: 8px;
   padding: 7px 10px; font: inherit; min-height: 32px; width: 100%; outline: none;
 }
 .row.spread select { width: auto; max-width: 230px; }
+#voice, #engine { flex: 1; max-width: none; }
 input::placeholder { color: var(--tertiary); }
 input:focus, select:focus { background: var(--fill-strong); }
 select option { background: var(--card); }
@@ -138,3 +139,8 @@ input[type="range"]::-webkit-slider-thumb {
 ::-webkit-scrollbar { width: 8px; }
 ::-webkit-scrollbar-thumb { background: var(--tertiary); border-radius: 3px; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+textarea { resize: vertical; line-height: 1.45; user-select: text; }
+button.primary.small { padding: 7px 16px; font-size: 13.5px; border-radius: 10px; }
+button.busy { opacity: 0.7; cursor: progress; }
+.cues li.loading { background: rgba(240, 162, 74, 0.08); }

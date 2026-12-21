@@ -2,7 +2,7 @@
 # rust_audio/ (module .pyd cho app Python) vẫn build riêng như cũ.
 [workspace]
 resolver = "2"
-members = ["crates/dub-audio", "desktop/src-tauri"]
+members = ["crates/dub-audio", "crates/dub-voice", "desktop/src-tauri"]
 exclude = ["rust_audio"]
 
 [workspace.package]

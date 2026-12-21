@@ -755,6 +755,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dub-voice"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2993,6 +3001,7 @@ name = "ta-livedub-desktop"
 version = "0.1.0"
 dependencies = [
  "dub-audio",
+ "dub-voice",
  "serde",
  "tauri",
  "tauri-build",
