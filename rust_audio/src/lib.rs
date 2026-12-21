@@ -10,6 +10,7 @@
 use dub_audio::{dsp, Player, SR};
 use numpy::{PyArray1, PyReadonlyArray1, ToPyArray};
 use pyo3::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Đổi tần số mẫu (Catmull-Rom).
 #[pyfunction]
@@ -27,18 +28,22 @@ fn time_stretch<'py>(py: Python<'py>, x: PyReadonlyArray1<'py, f32>, rate: f32, 
     Ok(out.to_pyarray(py))
 }
 
-#[pyclass]
+/// `frozen`: mọi phương thức chỉ mượn `&self` (trạng thái nằm trong Player và các biến atomic), nên
+/// luồng giao diện và luồng `_rs_poll_loop` gọi cùng lúc được. Bản 0.2.0 dùng `&mut self` cho play/poll_done:
+/// một lời gọi đang thả GIL (play, warm_up) giữ khoá mượn, luồng kia gọi vào thì PyO3 báo "Already borrowed"
+/// và luồng poll chết, app không còn nhận tín hiệu đọc xong câu.
+#[pyclass(frozen)]
 struct RustClipPlayer {
     player: Player,
     /// Số clip đã xong lúc người gọi bắt đầu clip hiện tại.
-    seen: u64,
+    seen: AtomicU64,
 }
 
 #[pymethods]
 impl RustClipPlayer {
     #[new]
     fn new() -> Self {
-        Self { player: Player::new(), seen: 0 }
+        Self { player: Player::new(), seen: AtomicU64::new(0) }
     }
 
     #[getter]
@@ -79,7 +84,7 @@ impl RustClipPlayer {
     }
 
     /// Phát clip 48 kHz mono, tự chuẩn hoá âm lượng (RMS 0,14). Trả False nếu không mở được loa.
-    fn play(&mut self, py: Python<'_>, samples: PyReadonlyArray1<f32>, volume: f32) -> PyResult<bool> {
+    fn play(&self, py: Python<'_>, samples: PyReadonlyArray1<f32>, volume: f32) -> PyResult<bool> {
         let s = samples.as_slice()?.to_vec();
         let ok = py.allow_threads(|| {
             let ready = dsp::normalize(&s);
@@ -92,7 +97,7 @@ impl RustClipPlayer {
             }
         });
         // Clip bị thay thế cũng tính là "xong": lấy mốc sau lệnh play để poll_done không báo nhầm.
-        self.seen = self.player.status().finished;
+        self.seen.store(self.player.status().finished, Ordering::SeqCst);
         Ok(ok)
     }
 
@@ -101,16 +106,14 @@ impl RustClipPlayer {
     }
 
     /// True một lần khi clip đang phát đã hết (hoặc đã nhỏ dần xong).
-    fn poll_done(&mut self) -> bool {
+    fn poll_done(&self) -> bool {
         let st = self.player.status();
         if st.playing {
             return false;
         }
-        if st.finished != self.seen {
-            self.seen = st.finished;
-            return true;
-        }
-        false
+        let seen = self.seen.load(Ordering::SeqCst);
+        // compare_exchange: chỉ một lời gọi nhận True cho mỗi lần xong.
+        st.finished != seen && self.seen.compare_exchange(seen, st.finished, Ordering::SeqCst, Ordering::SeqCst).is_ok()
     }
 }
 
