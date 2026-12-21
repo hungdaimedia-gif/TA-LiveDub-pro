@@ -3,7 +3,7 @@ name = "dub-audio"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Xử lý và phát giọng đọc cho TA-LiveDub: resample, co giãn tốc độ, chuẩn hoá âm lượng, phát qua cpal."
+description = "Xử lý và phát giọng đọc cho HDS-Play: resample, co giãn tốc độ, chuẩn hoá âm lượng, phát qua cpal."
 
 [dependencies]
 cpal = "0.15"
