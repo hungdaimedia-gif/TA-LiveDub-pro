@@ -1,0 +1,15 @@
+[package]
+name = "ta-livedub-desktop"
+version = "0.1.0"
+description = "TA-LiveDub bản thử Tauri 2: phát giọng đọc qua lõi Rust dùng chung"
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+dub-audio = { path = "../../crates/dub-audio" }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"

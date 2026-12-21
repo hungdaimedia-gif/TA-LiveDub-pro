@@ -28,3 +28,8 @@ CLAUDE.md
 rust_audio/target/
 *.pyd
 *.dll
+
+# Rust workspace và bản thử Tauri
+/target/
+desktop/node_modules/
+desktop/src-tauri/gen/
