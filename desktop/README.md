@@ -11,6 +11,10 @@ GitHub → tab **Actions** → **Tauri preview** → lần chạy mới nhất �
 - `ta-livedub-tauri-macos-apple-silicon`: `.dmg` (chưa ký, mở bằng **Open Anyway** như bản chính)
 - `ta-livedub-tauri-linux`: `.deb` và `.AppImage`
 
+## Build trên Windows bằng một cú bấm
+
+Cần Rust và Node.js LTS. Bấm đúp `desktop\build-windows.cmd`: script chạy test lõi, build rồi mở thư mục chứa bộ cài.
+
 ## Chạy từ mã nguồn
 
 Cần Rust (stable) và Node 20+. Trên Linux cài thêm `libwebkit2gtk-4.1-dev libasound2-dev`.
