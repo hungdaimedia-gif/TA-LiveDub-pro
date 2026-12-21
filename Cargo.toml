@@ -1,0 +1,10 @@
+# Workspace Rust dùng chung cho các bản TA-LiveDub.
+# rust_audio/ (module .pyd cho app Python) build riêng và dùng lại crates/dub-audio.
+[workspace]
+resolver = "2"
+members = ["crates/dub-audio"]
+exclude = ["rust_audio"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"

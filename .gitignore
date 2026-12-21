@@ -28,3 +28,6 @@ CLAUDE.md
 rust_audio/target/
 *.pyd
 *.dll
+
+# Rust workspace
+/target/
