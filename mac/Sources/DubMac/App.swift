@@ -69,7 +69,7 @@ struct LiveDubApp: App {
     @StateObject private var controller = DubController()
 
     var body: some Scene {
-        WindowGroup("TA-LiveDub – Lồng tiếng Việt") {
+        WindowGroup("HDS-Play – Lồng tiếng Việt") {
             ContentView()
                 .environmentObject(controller)
                 .environmentObject(controller.settings)

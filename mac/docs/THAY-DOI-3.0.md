@@ -1,6 +1,6 @@
-# TA-LiveDub cho Mac: các thay đổi ở bản 3.0.0
+# HDS-Play cho Mac: các thay đổi ở bản 3.0.0
 
-Bản 3.0.0 (build 18, 14/12/2026) đưa tính năng **Máy ngoài** của TA-LiveDub 3.0 cho Windows sang Mac (nâng từ 1.4.8).
+Bản 3.0.0 (build 18, 14/12/2026) đưa tính năng **Máy ngoài** của HDS-Play 3.0 cho Windows sang Mac (nâng từ 1.4.8).
 Số phiên bản nhảy thẳng lên 3.0.0 để trùng với bản Windows có cùng tính năng.
 
 Giữ nguyên: bundle id `local.livedub.translator`, extension Chrome và cổng cầu nối 38600, các khoá cài đặt cũ,

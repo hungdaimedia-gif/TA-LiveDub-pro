@@ -4,7 +4,7 @@ import Darwin
 #endif
 
 // Chép từ TA-LiveSub Mac (Sources/LiveSubCore/Remote.swift, bản 3.0.0); chỉ thay RemoteJobs bằng việc "chat" / "speak"
-// mà TA-LiveDub dùng. Sửa giao thức thì sửa cả hai bên.
+// mà HDS-Play dùng. Sửa giao thức thì sửa cả hai bên.
 
 /// Kết nối tới TA-LiveSub Server ("Máy ngoài"): máy khác trong mạng nhà chạy model dịch và giọng đọc.
 ///
@@ -193,7 +193,7 @@ public final class RemoteClient {
     private let pongCond = NSCondition()
     private var pongs = 0
 
-    public init(host: String, port: UInt16 = RemoteProto.port, app: String = "TA-LiveDub", version: String = "") {
+    public init(host: String, port: UInt16 = RemoteProto.port, app: String = "HDS-Play", version: String = "") {
         self.host = host
         self.port = port
         self.app = app

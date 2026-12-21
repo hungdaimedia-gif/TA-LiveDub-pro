@@ -1,4 +1,4 @@
-# Thư viện của app TA-LiveDub (Windows). build.bat cài đúng các phiên bản này.
+# Thư viện của app HDS-Play (Windows). build.bat cài đúng các phiên bản này.
 PySide6-Essentials==6.12.0
 numpy==2.5.5
 sounddevice==0.5.6

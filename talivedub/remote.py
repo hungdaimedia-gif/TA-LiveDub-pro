@@ -1,8 +1,8 @@
 """Kết nối tới TA-LiveSub Server ("Máy ngoài", bản 3.0): máy khác trong mạng nhà chạy model dịch và giọng đọc.
 
-TA-LiveDub nói cùng giao thức với app TA-LiveSub (file talivesub/remote.py của TA-LiveSub, chép sang và bỏ phần
+HDS-Play nói cùng giao thức với app TA-LiveSub (file talivesub/remote.py của TA-LiveSub, chép sang và bỏ phần
 riêng của TA-LiveSub). Một kết nối TCP luôn mở, chia thành các khung: [loại u8][mã việc u32][độ dài u32][dữ liệu].
-Việc TA-LiveDub dùng:
+Việc HDS-Play dùng:
   "chat"  (server 1.2 trở lên): gửi nguyên lời dặn dịch theo lô → server chạy model dịch, trả chữ model viết.
   "speak": server tạo giọng Piper / VieNeu → trả âm thanh từng đoạn (PCM int16 mono) → app ghép thành một câu.
 Chỉ dùng thư viện chuẩn.
@@ -68,7 +68,7 @@ class JobHandlers:
 
 
 class RemoteClient:
-    def __init__(self, host: str, port: int | None = None, app: str = "TA-LiveDub", version: str = ""):
+    def __init__(self, host: str, port: int | None = None, app: str = "HDS-Play", version: str = ""):
         self.host, self.port = host, port or PORT
         self.app, self.version = app, version
         self.welcome: dict = {}
@@ -213,7 +213,7 @@ def chat_job(system: str, user: str, max_tokens: int, max_seconds: float) -> dic
 
 
 def speak_job(text: str, *, engine: str = "vieneu", voice: str | None = None, speed: float = 1.0) -> dict:
-    """Chỉ đọc. TA-LiveDub tự lọc từ và tự co giãn tốc độ → filter None, speed 1."""
+    """Chỉ đọc. HDS-Play tự lọc từ và tự co giãn tốc độ → filter None, speed 1."""
     return {"kind": "speak", "text": text, "filter": None, "engine": engine, "voice": voice, "speed": speed}
 
 

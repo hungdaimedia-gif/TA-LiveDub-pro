@@ -308,13 +308,13 @@ class BridgeServer(QObject):
         method, path, query, headers, body = req
         origin = headers.get("origin")
         if (origin and not origin.startswith("chrome-extension://")) or (origin is None and method != "GET"):
-            return self._respond(sock, 403, {"error": "Chỉ extension TA-LiveDub được kết nối"}, None)
+            return self._respond(sock, 403, {"error": "Chỉ extension HDS-Play được kết nối"}, None)
         o = origin or ""
         if method == "OPTIONS":
             return self._respond(sock, 204, {}, o)
         if (method, path) == ("GET", "/v1/hello"):
             info = dict(self.hello_info)
-            info["app"] = "TA-LiveDub"
+            info["app"] = "HDS-Play"
             info["paired"] = bool(self._token) and self._origin_ok(method, headers) and headers.get("x-dub-token") == self._token
             return self._respond(sock, 200, info, o)
         if (method, path) == ("POST", "/v1/pair"):
@@ -341,7 +341,15 @@ class BridgeServer(QObject):
             vid, url = j.get("videoId"), j.get("url")
             if not isinstance(vid, str) or not vid or not isinstance(url, str) or not url:
                 return self._respond(sock, 400, {"error": "Thiếu videoId hoặc url"}, o)
-            self.video_url.emit({"videoId": vid, "url": url, "title": j.get("title") or "Facebook Video"})
+            media_url = j.get("mediaUrl") if isinstance(j.get("mediaUrl"), str) else ""
+            media_headers = j.get("mediaHeaders") if isinstance(j.get("mediaHeaders"), dict) else {}
+            self.video_url.emit({
+                "videoId": vid,
+                "url": url,
+                "title": j.get("title") or "Video",
+                "mediaUrl": media_url,
+                "mediaHeaders": media_headers,
+            })
             return self._respond(sock, 200, {"ok": True}, o)
         if (method, path) == ("POST", "/v1/state"):
             if s := parse_state(j):

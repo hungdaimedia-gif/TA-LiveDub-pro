@@ -1,9 +1,9 @@
-# TA-LiveDub — Giai đoạn 2: extension Chrome và cầu nối
+# HDS-Play — Giai đoạn 2: extension Chrome và cầu nối
 
 ## Cài extension
 1. Chrome → `chrome://extensions` → bật **Developer mode** (góc trên phải).
 2. **Load unpacked** → chọn thư mục `LiveDub/extension`.
-3. Ghim biểu tượng TA-LiveDub lên thanh Chrome. Mở app TA-LiveDub.
+3. Ghim biểu tượng HDS-Play lên thanh Chrome. Mở app HDS-Play.
 4. Bấm biểu tượng → **Ghép đôi với app** → trong app bấm **Cho phép**.
 5. Mở video YouTube → bấm biểu tượng → **Lồng tiếng video này**.
 
@@ -11,7 +11,7 @@ Extension tự lồng tiếng tiếp khi chuyển sang video khác trong cùng t
 
 ## Cách chạy
 ```
-YouTube (trang)                       extension                         app TA-LiveDub
+YouTube (trang)                       extension                         app HDS-Play
 yt-hook.js (MAIN)  ──postMessage──▶  yt-content.js ──port──▶ background.js ──HTTP/WS 127.0.0.1:38600──▶ BridgeServer
   đọc captionTracks, bắt yêu cầu      vị trí video 4 lần/s,      giữ WebSocket,                     → DubController
   /api/timedtext của trình phát       hạ/trả tiếng, pause/play   chuyển lệnh về tab                   → DubScheduler

@@ -1,7 +1,7 @@
-﻿TA-LiveDub — GIẤY PHÉP
+﻿HDS-Play — GIẤY PHÉP
 Đọc xong, chọn "I accept the agreement" rồi bấm Next để cài.
 
-1. MÃ NGUỒN TA-LIVEDUB
+1. MÃ NGUỒN HDS-PLAY
 Theo giấy phép MIT (toàn văn ở cuối trang này). Bạn được dùng miễn phí, kể cả cho mục đích thương mại; app được cung cấp "nguyên trạng", không kèm bảo đảm.
 
 2. THƯ VIỆN MÃ NGUỒN MỞ ĐI KÈM
@@ -27,7 +27,7 @@ TOÀN VĂN GIẤY PHÉP MIT
 
 MIT License
 
-Copyright (c) 2026 TA-LiveDub
+Copyright (c) 2026 HDS-Play
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

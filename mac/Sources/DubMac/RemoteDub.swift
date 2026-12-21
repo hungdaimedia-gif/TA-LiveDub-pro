@@ -279,7 +279,7 @@ final class RemoteTranslator: Translator {
         }
         guard session.supportsChat else {
             throw TranslatorError.server("TA-LiveSub Server trên máy ngoài là bản \(session.serverVersion.isEmpty ? "cũ" : session.serverVersion): "
-                                         + "cần bản 1.2 trở lên để TA-LiveDub dịch được")
+                                         + "cần bản 1.2 trở lên để HDS-Play dịch được")
         }
         let box = Reply()
         let jid: UInt32

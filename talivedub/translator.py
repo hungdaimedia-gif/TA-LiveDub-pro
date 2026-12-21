@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 
 from .models import LANGUAGES
+from .guide import CHINESE_NAME_RULES, PINYIN_RULE, has_cjk, han_viet
 from .textutil import SKIP_TOKEN, is_skip, is_sound_tag, looks_hallucinated
 
 
@@ -86,7 +87,7 @@ def single_system(source: str, safe: bool) -> str:
         "If the text is not real dialogue or narration (random characters, HUD numbers, menu labels, garbled OCR), "
         f"output exactly {SKIP_TOKEN} and nothing else. Never invent lines and never continue the previous lines. "
         "Output ONLY the translation: no quotes, no notes, no explanations, no original text."
-    ) + (SAFE_RULES if safe else "")
+    ) + (CHINESE_NAME_RULES if source.startswith("zh") else PINYIN_RULE) + (SAFE_RULES if safe else "")
 
 
 def single_user(text: str, context, names) -> str:
@@ -337,11 +338,14 @@ def looks_shifted(lines, items, context) -> bool:
 class BatchTranslator:
     """items: [(câu gốc, số giây để đọc)] → [bản dịch | None (không phải lời thoại)]."""
 
-    def __init__(self, translator, source="en", names=(), safe=False):
+    def __init__(self, translator, source="en", names=(), safe=False, title="", glossary=None):
         self.t = translator
         self.source = source
         self.names = list(names)
         self.safe = safe
+        self.title = (title or "").strip()[:160]   # tên video: cho model biết đang dịch chủ đề gì
+        self.glossary = glossary                  # bảng thuật ngữ / tên nhân vật (data\\thuat_ngu.txt)
+        self._zh = False
 
     def translate(self, items, context, cancel=None) -> list[str | None]:
         result = [None] * len(items)
@@ -355,6 +359,7 @@ class BatchTranslator:
     def _run(self, items, context, cancel):
         if len(items) == 1:
             return [self._single(items[0], context, cancel)]
+        self._zh = self.source.startswith("zh") or any(has_cjk(t) for t, _ in items)
         raw = self.t.complete(self._system(), self._user(items, context),
                               min(3072, 64 + sum(len(t) * 3 + 24 for t, _ in items)), 90, cancel=cancel)
         lines = parse_numbered(raw, len(items))
@@ -367,7 +372,7 @@ class BatchTranslator:
         return a + b
 
     def _accept(self, line, item, context, cancel):
-        t = clean(line)
+        t = clean(re.sub(r"〔HV:[^〕]*〕", "", line))   # model lỡ chép lại gợi ý Hán-Việt
         if is_skip(t):
             return None
         if not t or looks_hallucinated(item[0], t):
@@ -397,8 +402,10 @@ class BatchTranslator:
             "2| Hôm nay chúng ta nói về vũ trụ.\n"
             "Never merge, split or skip numbers. Never repeat the context lines. "
             f"If a line is not speech (music, sound effects, noise tags), write its number then `| {SKIP_TOKEN}`. "
-            "Output ONLY the numbered lines: no notes, no original text, no seconds."
-        ) + (SAFE_RULES if self.safe else "")
+            "Output ONLY the numbered lines: no notes, no original text, no seconds, no 〔HV〕 hints."
+            + (f" The video is titled \"{self.title}\": use it to understand the topic and pick the right terms." if self.title else "")
+            + " If a Glossary is given, always use exactly those translations for those terms and names."
+        ) + (CHINESE_NAME_RULES if self._zh else PINYIN_RULE) + (SAFE_RULES if self.safe else "")
 
     def _user(self, items, context) -> str:
         s = ""
@@ -408,7 +415,13 @@ class BatchTranslator:
             s += "\n"
         if self.names:
             s += f"Names to keep exactly as written: {', '.join(self.names)}\n\n"
+        if self.glossary is not None:
+            terms = self.glossary.match([t for t, _ in items] + [o for o, _ in context[-CONTEXT_SIZE:]])
+            if terms:
+                s += "Glossary (use exactly):\n" + "".join(f"- {a} → {b}\n" for a, b in terms) + "\n"
         s += f"Translate these {len(items)} lines:\n"
         for i, (text, sec) in enumerate(items, 1):
-            s += f"{i}| [{max(0.5, sec):.1f}s, max {word_budget(sec)} words] {text.replace(chr(10), ' ')}\n"
+            line = text.replace(chr(10), ' ')
+            hint = f" 〔HV: {han_viet(line)}〕" if has_cjk(line) else ""
+            s += f"{i}| [{max(0.5, sec):.1f}s, max {word_budget(sec)} words] {line}{hint}\n"
         return s

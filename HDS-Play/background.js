@@ -1,10 +1,90 @@
-// TA-LiveDub — service worker: cầu nối giữa tab YouTube và app trên máy (chỉ 127.0.0.1, không qua máy chủ nào khác).
+// HDS-Play — service worker: cầu nối giữa tab YouTube và app trên máy (chỉ 127.0.0.1, không qua máy chủ nào khác).
 const APP = 'http://127.0.0.1:38600';
 const WS_URL = 'ws://127.0.0.1:38600/v1/ws';
 
 const ports = new Map();   // tabId → port của content script
 const portKinds = new Map(); // tabId → 'yt' | 'fb'
+const reqHeaders = new Map(); // requestId → { Referer, 'User-Agent', Cookie }
+const tabMedia = new Map();   // tabId → { audio?: entry, video?: entry }
 let activeTab = null;      // tab đang lồng tiếng
+
+// --- Bắt link media thật trên tab (giống Ghost-Downloader-3 / cat-catch) ---
+
+function cleanMediaUrl(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.searchParams.has('bytestart') || u.searchParams.has('byteend')) {
+      u.searchParams.delete('bytestart');
+      u.searchParams.delete('byteend');
+      return u.toString();
+    }
+  } catch (_) {}
+  return raw;
+}
+
+function classifyMedia(url, headers) {
+  const lowerUrl = url.toLowerCase();
+  if (/youtube\.com|googlevideo\.com|doubleclick\.net/i.test(lowerUrl)) return null;
+  let ctype = '';
+  let clen = 0;
+  for (const h of headers || []) {
+    const name = (h.name || '').toLowerCase();
+    if (name === 'content-type') ctype = (h.value || '').toLowerCase();
+    else if (name === 'content-length') clen = parseInt(h.value || '0', 10) || 0;
+  }
+  const path = lowerUrl.split('?')[0];
+  const isPlaylist = ctype.includes('mpegurl') || ctype.includes('dash+xml') || /\.(?:m3u8|mpd)$/.test(path);
+  const isAudio = ctype.startsWith('audio/') || /\.(?:m4a|mp3|aac|opus|ogg|wav)$/.test(path);
+  const isVideo = ctype.startsWith('video/') || /\.(?:mp4|webm|mov|flv|mkv)$/.test(path);
+  if (!isPlaylist && !isAudio && !isVideo) return null;
+  if (!isPlaylist && clen > 0 && clen < 40000) return null;
+  return isAudio ? 'audio' : 'video';
+}
+
+if (chrome.webRequest) {
+  chrome.webRequest.onSendHeaders.addListener(
+    (details) => {
+      if (details.tabId < 0 || !details.requestHeaders) return;
+      const picked = {};
+      for (const h of details.requestHeaders) {
+        const n = (h.name || '').toLowerCase();
+        if (n === 'referer' && h.value) picked.Referer = h.value;
+        else if (n === 'user-agent' && h.value) picked['User-Agent'] = h.value;
+        else if (n === 'cookie' && h.value) picked.Cookie = h.value;
+      }
+      if (Object.keys(picked).length) {
+        reqHeaders.set(details.requestId, picked);
+        if (reqHeaders.size > 400) {
+          const first = reqHeaders.keys().next().value;
+          reqHeaders.delete(first);
+        }
+      }
+    },
+    { urls: ['https://*/*'], types: ['media', 'xmlhttprequest', 'other'] },
+    ['requestHeaders', 'extraHeaders'],
+  );
+
+  chrome.webRequest.onResponseStarted.addListener(
+    (details) => {
+      const hdrs = reqHeaders.get(details.requestId) || {};
+      reqHeaders.delete(details.requestId);
+      if (details.tabId < 0) return;
+      const kind = classifyMedia(details.url, details.responseHeaders);
+      if (!kind) return;
+      const entry = { url: cleanMediaUrl(details.url), headers: hdrs, ts: Date.now() };
+      const prev = tabMedia.get(details.tabId) || {};
+      prev[kind] = entry;
+      tabMedia.set(details.tabId, prev);
+    },
+    { urls: ['https://*/*'], types: ['media', 'xmlhttprequest', 'other'] },
+    ['responseHeaders'],
+  );
+}
+
+chrome.tabs?.onRemoved?.addListener((tabId) => tabMedia.delete(tabId));
+chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
+  if (changeInfo.url) tabMedia.delete(tabId);
+});
 let ws = null;
 let wsRetry = null;
 let lastStatus = '';
@@ -48,7 +128,7 @@ async function pair() {
     }
     return { ok: false, text: r.json.error || `Lỗi ${r.status}` };
   } catch (_) {
-    return { ok: false, text: 'Chưa mở app TA-LiveDub.' };
+    return { ok: false, text: 'Chưa mở app HDS-Play.' };
   }
 }
 
@@ -120,7 +200,7 @@ chrome.runtime.onConnect.addListener((port) => {
           const r = await api('/v1/video', m.payload);
           if (r.status === 401) lastStatus = 'Chưa ghép đôi với app.';
         } catch (_) {
-          lastStatus = 'Chưa mở app TA-LiveDub.';
+          lastStatus = 'Chưa mở app HDS-Play.';
         }
         break;
       }
@@ -131,11 +211,24 @@ chrome.runtime.onConnect.addListener((port) => {
         }
         activeTab = tabId;
         title = m.payload.title || '';
+        const payload = { ...m.payload };
+        // Chưa bắt được luồng phát (video vừa mở, trang chưa tải xong): chờ tối đa 8 s. Không có thì app phải
+        // dùng yt-dlp, mà RedNote bắt đăng nhập → lần bấm đầu luôn lỗi, phải bấm lại (đã gặp).
+        const fresh = () => { const md = tabMedia.get(tabId); const p = md?.audio || md?.video; return p && Date.now() - p.ts < 10 * 60 * 1000 ? p : null; };
+        for (let i = 0; i < 16 && !payload.mediaUrl && !fresh(); i++) await new Promise((r) => setTimeout(r, 500));
+        const media = tabMedia.get(tabId);
+        const picked = media?.audio || media?.video;
+        if (picked && Date.now() - picked.ts < 10 * 60 * 1000) {
+          payload.mediaUrl = picked.url;
+          payload.mediaHeaders = picked.headers || {};
+        } else if (payload.mediaUrl) {
+          payload.mediaHeaders = { Referer: m.payload.url || '' };
+        }
         try {
-          const r = await api('/v1/video_url', m.payload);
+          const r = await api('/v1/video_url', payload);
           if (r.status === 401) lastStatus = 'Chưa ghép đôi với app.';
         } catch (_) {
-          lastStatus = 'Chưa mở app TA-LiveDub.';
+          lastStatus = 'Chưa mở app HDS-Play.';
         }
         break;
       }
@@ -192,7 +285,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case 'status': {
         const h = await hello();
         if (h.info && h.info.progress) lastProgress = { type: 'progress', ...h.info.progress };
-        const opts = await chrome.storage.local.get(['autoDub', 'showPanel']);
+        const opts = await chrome.storage.local.get(['autoDub', 'showPanel', 'showSubs']);
         const auto = opts.autoDub !== false;
         const tracks = ports.has(msg.tabId) ? await askTab(msg.tabId, { type: 'tracks' }) : null;
         sendResponse({
@@ -209,6 +302,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           progress: activeTab === msg.tabId ? lastProgress : null,
           autoDub: auto,
           showPanel: opts.showPanel !== false,
+          showSubs: opts.showSubs !== false,
         });
         break;
       }
@@ -221,6 +315,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case 'stop': sendResponse(await askTab(msg.tabId, { type: 'stop' })); break;
       case 'showPanel':
         await chrome.storage.local.set({ showPanel: !!msg.value });
+        sendResponse({ ok: true });
+        break;
+      case 'showSubs':
+        await chrome.storage.local.set({ showSubs: !!msg.value });
         sendResponse({ ok: true });
         break;
       case 'autoDub':
@@ -247,3 +345,17 @@ globalThis.liveDub = {
   stop: (tabId) => askTab(tabId, { type: 'stop' }),
   debug: async () => (await api('/v1/debug', null, 'GET')).json,
 };
+
+
+// Cập nhật / tải lại extension: các tab đang mở giữ bản cũ đã mất liên lạc → chèn bản mới vào luôn, không cần F5.
+chrome.runtime.onInstalled.addListener(async () => {
+  for (const cs of chrome.runtime.getManifest().content_scripts || []) {
+    if (cs.world === 'MAIN') continue;   // yt-hook.js chạy trong trang, không bị mất liên lạc
+    let tabs = [];
+    try { tabs = await chrome.tabs.query({ url: cs.matches }); } catch (_) { continue; }
+    for (const t of tabs) {
+      if (t.discarded || !t.id) continue;
+      chrome.scripting.executeScript({ target: { tabId: t.id }, files: cs.js }).catch(() => {});
+    }
+  }
+});

@@ -1,4 +1,4 @@
-"""Chạy TA-LiveDub: python -m talivedub"""
+"""Chạy HDS-Play (mã nguồn talivedub): python -m talivedub"""
 import sys
 
 
@@ -16,14 +16,14 @@ def main():
     if sys.platform == "win32":
         import ctypes
         # Để Windows hiện đúng icon của app trên thanh taskbar (không phải icon Python).
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TA.LiveDub")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("HDS.Play")
     from PySide6.QtWidgets import QApplication
 
     from . import theme
     from .ui_main import MainWindow
 
     app = QApplication(sys.argv)
-    app.setApplicationName("TA-LiveDub")
+    app.setApplicationName("HDS-Play")
     app.setStyle("Fusion")
     theme.apply(app)
     w = MainWindow(auto_install=_install_args(sys.argv[1:]))

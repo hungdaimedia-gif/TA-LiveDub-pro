@@ -69,10 +69,10 @@ class CueStore:
             return self.cues[i]
         return None
 
-    def export_srt(self) -> str:
+    def export_srt(self, only_translated: bool = False) -> str:
         out, n = [], 1
         for c in self.cues:
-            if c.state == SKIPPED:
+            if c.state == SKIPPED or (only_translated and not c.translation):
                 continue
             out.append(f"{n}\n{time_srt(c.start)} --> {time_srt(c.end)}\n{c.translation or c.source}\n")
             n += 1
@@ -98,6 +98,20 @@ class CueStore:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"videoId": self.video_id, "model": model, "items": items}, ensure_ascii=False), "utf-8")
         tmp.replace(path)
+        self.write_srt(cache_dir)
+
+    def write_srt(self, cache_dir: Path):
+        """File phụ đề tiếng Việt .srt (cập nhật mỗi lần lưu): cache\\srt\\<tên video> [<mã>].vi.srt"""
+        if not any(c.is_translated and c.translation for c in self.cues):
+            return
+        try:
+            safe = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', ' ', self.title or '').strip()[:80]
+            name = f"{safe} [{self.video_id}].vi.srt" if safe else f"{self.video_id}.vi.srt"
+            srt = cache_dir / "srt" / name
+            srt.parent.mkdir(parents=True, exist_ok=True)
+            srt.write_text(self.export_srt(only_translated=True), "utf-8")
+        except OSError:
+            pass
 
     def load_cache(self, cache_dir: Path, model: str) -> int:
         try:

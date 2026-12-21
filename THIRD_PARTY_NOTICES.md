@@ -1,8 +1,8 @@
 # Giấy phép & ghi công (Third-party notices)
 
-**TA-LiveDub** là mã nguồn mở theo giấy phép **MIT**, Copyright (c) 2026 TA-LiveDub (xem file `LICENSE`).
-Giấy phép MIT áp dụng cho mã nguồn của TA-LiveDub trong kho này: bản Windows (thư mục gốc), bản Mac (`mac/`) và
-extension Chrome (`extension/`). Thư viện, model và giọng đọc của bên thứ ba vẫn theo giấy phép riêng của chúng,
+**HDS-Play** là mã nguồn mở theo giấy phép **MIT**, Copyright (c) 2026 HDS-Play (xem file `LICENSE`).
+Giấy phép MIT áp dụng cho mã nguồn của HDS-Play trong kho này: bản Windows (thư mục gốc), bản Mac (`mac/`) và
+extension Chrome (`HDS-Play/`). Thư viện, model và giọng đọc của bên thứ ba vẫn theo giấy phép riêng của chúng,
 liệt kê dưới đây. Toàn văn các giấy phép nằm trong thư mục `licenses` (trong thư mục cài app Windows:
 `_internal\licenses`).
 
@@ -54,7 +54,7 @@ Các model **không nằm trong file cài và không nằm trong kho mã này**.
 - Bộ mã hoá âm thanh: [OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano](https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano) — Apache-2.0.
 - Thư viện: [vieneu 3.8.5](https://pypi.org/project/vieneu/) — Apache-2.0, cùng các thư viện phụ thuộc
   (mỗi thư viện kèm giấy phép riêng trong môi trường cài).
-- TA-LiveDub không có chức năng nhân bản giọng. Đừng dùng VieNeu để nhân bản giọng người khác khi chưa được phép.
+- HDS-Play không có chức năng nhân bản giọng. Đừng dùng VieNeu để nhân bản giọng người khác khi chưa được phép.
 
 ### Python riêng cho giọng đọc
 - [CPython 3.12](https://www.python.org) (bản đóng gói của
@@ -101,7 +101,7 @@ phiên bản:
 | Qt | 6.12.0 | `_internal\PySide6\Qt6*.dll` | <https://download.qt.io/official_releases/qt/6.12/6.12.0/single/> (`qt-everywhere-src-6.12.0`) |
 | PySide6 / shiboken6 | 6.12.0 | `_internal\PySide6`, `_internal\shiboken6` | <https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/> (`pyside-setup-everywhere-src-6.12.0`) |
 
-Nếu các liên kết trên không còn, liên hệ qua mục Issues của kho mã TA-LiveDub trên GitHub để nhận bản mã nguồn
+Nếu các liên kết trên không còn, liên hệ qua mục Issues của kho mã HDS-Play trên GitHub để nhận bản mã nguồn
 tương ứng.
 
 ## 3. Bản Mac

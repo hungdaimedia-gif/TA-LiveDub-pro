@@ -33,17 +33,21 @@ enum DebugLog {
 
 /// Thư mục của app LiveDub (cache, log). Model và giọng đọc nằm ở `DataLocation`.
 enum AppPaths {
+    /// Tên cũ của app (trước bản 3.1): máy đã cài bản cũ thì dùng tiếp thư mục mang tên này.
+    static let legacyName = "TA-LiveDub"
     private static var fm: FileManager { .default }
 
-    /// Thư mục project: biến LIVEDUB_HOME → thư mục chứa build/ (khi chạy từ build/TA-LiveDub.app)
-    /// → ~/Desktop/CLOUDE THƯ MỤC LÀM VIỆC/LiveDub → ~/Library/Application Support/TA-LiveDub.
+    /// Thư mục project: biến LIVEDUB_HOME → thư mục chứa build/ (khi chạy từ build/HDS-Play.app)
+    /// → ~/Desktop/CLOUDE THƯ MỤC LÀM VIỆC/LiveDub → ~/Library/Application Support/HDS-Play (máy cài bản cũ: thư mục cũ).
     static let home: URL = {
         if let env = ProcessInfo.processInfo.environment["LIVEDUB_HOME"] { return URL(fileURLWithPath: env) }
         let besideBuild = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
         if fm.fileExists(atPath: besideBuild.appendingPathComponent("Sources/DubCore").path) { return besideBuild }
         let desktop = fm.homeDirectoryForCurrentUser.appendingPathComponent("Desktop/CLOUDE THƯ MỤC LÀM VIỆC/LiveDub")
         if fm.fileExists(atPath: desktop.appendingPathComponent("Sources/DubCore").path) { return desktop }
-        return fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/TA-LiveDub")
+        let support = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        let fresh = support.appendingPathComponent("HDS-Play"), legacy = support.appendingPathComponent(AppPaths.legacyName)
+        return !fm.fileExists(atPath: fresh.path) && fm.fileExists(atPath: legacy.path) ? legacy : fresh
     }()
 
     static var cache: URL {
@@ -66,13 +70,18 @@ enum AppPaths {
 }
 
 /// Nơi để model dịch, giọng đọc, Python, llama-server.
-/// - `current()`: thư mục riêng của LiveDub (trình cài đặt chỉ ghi vào đây), mặc định ~/TA-LiveDub Data.
+/// - `current()`: thư mục riêng của app (trình cài đặt chỉ ghi vào đây), mặc định ~/HDS-Play Data.
 /// - `liveSub()`: thư mục dữ liệu của TA-LiveSub nếu máy đã cài: CHỈ ĐỌC, dùng lại Python / giọng / Gemma 3 4B
 ///   đã tải để khỏi tải lại vài GB.
 enum DataLocation {
     static let key = "dataDirectory"
     private static var fm: FileManager { .default }
-    static let defaultPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("TA-LiveDub Data")
+    static let defaultPath: URL = {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let fresh = home.appendingPathComponent("HDS-Play Data"), legacy = home.appendingPathComponent(AppPaths.legacyName + " Data")
+        let fm = FileManager.default
+        return !fm.fileExists(atPath: fresh.path) && fm.fileExists(atPath: legacy.path) ? legacy : fresh
+    }()
 
     static func looksLikeData(_ u: URL) -> Bool {
         fm.fileExists(atPath: u.appendingPathComponent("tts").path)
@@ -101,7 +110,7 @@ enum DataLocation {
 
     static func isLiveSub(_ u: URL) -> Bool { liveSub.map { $0.path == u.standardizedFileURL.path } ?? false }
 
-    /// Thứ tự: biến LIVEDUB_DATA → thư mục đã chọn → ~/TA-LiveDub Data. Không bao giờ là thư mục của TA-LiveSub.
+    /// Thứ tự: biến LIVEDUB_DATA → thư mục đã chọn → ~/HDS-Play Data. Không bao giờ là thư mục của TA-LiveSub.
     static func current() -> URL {
         if let env = ProcessInfo.processInfo.environment["LIVEDUB_DATA"] { return URL(fileURLWithPath: env) }
         if let saved = UserDefaults.standard.string(forKey: key), isDir(saved), !isLiveSub(URL(fileURLWithPath: saved)) {

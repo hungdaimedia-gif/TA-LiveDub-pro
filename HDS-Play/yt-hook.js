@@ -1,4 +1,4 @@
-// TA-LiveDub — chạy TRONG trang YouTube ("world": "MAIN") để đọc danh sách phụ đề của trình phát
+// HDS-Play — chạy TRONG trang YouTube ("world": "MAIN") để đọc danh sách phụ đề của trình phát
 // và tải phụ đề kèm mốc thời gian. Chỉ nói chuyện với yt-content.js qua window.postMessage.
 (() => {
   if (window.__liveDubHook) return;
@@ -289,7 +289,44 @@
       j = fromPlayer(t, vid) || await tryFetch(t, vid);
     }
     if (!j) return { ...base, lang: t.lang, kind: t.kind, cues: [], note: 'Không tải được phụ đề' };
-    return { ...base, lang: t.lang, kind: t.kind, cues: parseJson3(j, t.kind === 'asr') };
+    const cues = parseJson3(j, t.kind === 'asr');
+    // Tự chọn mà phụ đề tay gần như chỉ mô tả tiếng động ("[Fire flares up]", "[She sighs]"…, phụ đề cho người
+    // khiếm thính): không có lời để dịch và đọc → thử phụ đề tự sinh của video, có lời nói thật.
+    if (!want && t.kind === 'manual' && cues.length >= 5 && soundShare(cues) > 0.5) {
+      const alt = asrFallback(list, t);
+      if (alt) {
+        let ja = fromPlayer(alt, vid) || await tryFetch(alt, vid);
+        if (!ja) {
+          await primePot(alt, vid);
+          ja = fromPlayer(alt, vid) || await tryFetch(alt, vid);
+        }
+        const altCues = ja ? parseJson3(ja, true) : [];
+        if (altCues.length && soundShare(altCues) < 0.5) {
+          return { ...base, lang: alt.lang, kind: alt.kind, cues: altCues,
+            note: 'Phụ đề tay chủ yếu là tiếng động: dùng phụ đề tự động để có lời nói.' };
+        }
+      }
+    }
+    return { ...base, lang: t.lang, kind: t.kind, cues };
+  }
+
+  /** Câu chỉ có tiếng động / nhạc: "[Music]", "(laughs)", "♪♪". Giống is_sound_tag bên app. */
+  function isSoundOnly(text) {
+    const rest = String(text || '').replace(/\[[^\]]*\]|\([^)]*\)/g, '').replace(/[♪♫]/g, '');
+    return /^[\s\p{P}]*$/u.test(rest);
+  }
+
+  function soundShare(cues) {
+    return cues.length ? cues.filter((c) => isSoundOnly(c.text)).length / cues.length : 0;
+  }
+
+  /** Phụ đề tự sinh thay thế: cùng ngôn ngữ với phụ đề tay → giọng gốc của video → tiếng Anh. */
+  function asrFallback(list, manualTrack) {
+    const asr = list.filter((x) => x.kind === 'asr');
+    const ol = originalLang();
+    return asr.find((x) => baseLang(x.lang) === baseLang(manualTrack.lang)) ||
+      asr.find((x) => ol && baseLang(x.lang) === ol) ||
+      asr.find((x) => baseLang(x.lang) === 'en') || null;
   }
 
   window.addEventListener('message', async (e) => {

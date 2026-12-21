@@ -12,9 +12,62 @@ import sys
 import tempfile
 import urllib.request
 from pathlib import Path
+from collections import deque
+import threading
 
-_FIRST_CHUNK_SEC = 30.0
+NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+
+def _log(msg: str):
+    try:
+        from .controller import debug_log
+        debug_log("url_extract: " + msg)
+    except Exception:   # noqa: BLE001
+        pass
+
+
+def _console_python() -> str:
+    """python.exe cạnh pythonw.exe (pythonw không có console, chạy -m / -c vẫn được nhưng ưu tiên python.exe)."""
+    exe = Path(sys.executable)
+    alt = exe.with_name("python.exe" if exe.suffix.lower() == ".exe" else "python")
+    return str(alt if alt.exists() else exe)
+
+
+def _yt_dlp_cmd() -> list[str]:
+    """yt-dlp mới đi kèm app (tools\\YtDlp) trước; không có thì dùng yt-dlp cài trên máy."""
+    try:
+        from .downloader import ytdlp_dir
+        yd = ytdlp_dir()
+    except Exception:   # noqa: BLE001
+        yd = None
+    if yd is not None and not getattr(sys, "frozen", False):
+        pp = os.environ.get("PYTHONPATH", "")
+        if str(yd) not in pp.split(os.pathsep):
+            os.environ["PYTHONPATH"] = str(yd) + (os.pathsep + pp if pp else "")
+        cmd = [_console_python(), "-m", "yt_dlp"]
+        qjs = yd / ("qjs.exe" if sys.platform == "win32" else "qjs")
+        if qjs.is_file():
+            cmd += ["--js-runtimes", f"quickjs:{qjs}"]
+        return cmd
+    return [shutil.which("yt-dlp") or "yt-dlp"]
+
+
+def _ffmpeg() -> str:
+    try:
+        from .downloader import find_ffmpeg
+        return find_ffmpeg() or "ffmpeg"
+    except Exception:   # noqa: BLE001
+        return shutil.which("ffmpeg") or "ffmpeg"
+
+_FIRST_CHUNK_SEC = 12.0   # đoạn đầu ngắn: Whisper xong trong ~1–2 s → nghe tiếng Việt sớm
 _NEXT_CHUNK_SEC = 60.0
+
+
+def _chunk_len(offset: float) -> float:
+    """12 s đầu → 30 s → rồi 60 s mỗi đoạn: câu đầu ra nhanh, về sau đoạn dài cho đỡ tốn công."""
+    if offset <= 0.0:
+        return _FIRST_CHUNK_SEC
+    return 30.0 if offset < 45.0 else _NEXT_CHUNK_SEC
 
 
 def _fmt_srt_ts(sec: float) -> str:
@@ -48,19 +101,29 @@ class _WhisperWorker:
             "import json, sys, wave, numpy as np\n"
             "from faster_whisper import WhisperModel\n"
             "m = WhisperModel('small', device='cpu', compute_type='int8', cpu_threads=8)\n"
+            "lang, prompt = None, None\n"
             "for line in sys.stdin:\n"
             "    p = line.strip()\n"
             "    if not p:\n"
             "        continue\n"
             "    if p == '__QUIT__':\n"
             "        break\n"
+            "    if p == '__RESET__':\n"
+            "        lang, prompt = None, None\n"
+            "        print('[]', flush=True)\n"
+            "        continue\n"
             "    with wave.open(p, 'rb') as wf:\n"
             "        audio = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0\n"
-            "    it, _ = m.transcribe(audio, beam_size=1, vad_filter=True)\n"
+            "    it, info = m.transcribe(audio, beam_size=1, vad_filter=True, language=lang, initial_prompt=prompt)\n"
+            "    if lang is None and info.language_probability >= 0.6:\n"
+            "        lang = info.language\n"
+            "        if lang == 'zh':\n"
+            "            prompt = '以下是普通话的句子，使用简体中文，有标点符号。'\n"
             "    segs = [{'start': float(s.start), 'end': float(s.end), 'text': s.text.strip()} "
             "for s in it if s.text.strip()]\n"
             "    print(json.dumps(segs, ensure_ascii=False), flush=True)\n"
         )
+        env = dict(os.environ, HF_HUB_DISABLE_PROGRESS_BARS="1", PYTHONIOENCODING="utf-8")
         self.proc = subprocess.Popen(
             [self.py_exe, "-c", code],
             stdin=subprocess.PIPE,
@@ -69,19 +132,35 @@ class _WhisperWorker:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=env,
+            creationflags=NO_WINDOW,
         )
+        self.err_tail = deque(maxlen=30)
+        self.io_lock = threading.Lock()
+
+        def drain(f=self.proc.stderr, tail=self.err_tail):   # đọc stderr liên tục: ống đầy thì Whisper treo
+            for ln in f:
+                tail.append(ln.rstrip())
+        threading.Thread(target=drain, daemon=True).start()
         return self
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
 
     def transcribe(self, wav_path: Path, offset_sec: float = 0.0) -> list[dict]:
         if not self.proc or not self.proc.stdin or not self.proc.stdout:
             raise RuntimeError("Whisper worker chưa khởi động.")
-        self.proc.stdin.write(str(wav_path) + "\n")
-        self.proc.stdin.flush()
-        line = self.proc.stdout.readline()
+        with self.io_lock:   # dùng chung giữa các video: mỗi lần chỉ một yêu cầu
+            self.proc.stdin.write(str(wav_path) + "\n")
+            self.proc.stdin.flush()
+            line = self.proc.stdout.readline()
         if not line:
-            err = self.proc.stderr.read() if self.proc.stderr else ""
-            raise RuntimeError(f"Whisper lỗi: {err.strip()[:200]}")
+            self.proc.wait(timeout=5)
+            err = " | ".join(list(self.err_tail)[-6:])
+            raise RuntimeError(f"Whisper lỗi: {err[-400:]}")
         segs = json.loads(line)
+        if isinstance(segs, dict):   # SenseVoice báo lỗi cho riêng file này
+            raise RuntimeError(f"Tách lời lỗi: {segs.get('error')}")
         if offset_sec > 0.0:
             for s in segs:
                 s["start"] += offset_sec
@@ -102,11 +181,113 @@ class _WhisperWorker:
                 self.proc.kill()
 
 
-def _download_http_stream(stream_url: str, dst: Path, referer: str = "") -> bool:
-    """Tải stream DASH/HTTP theo từng chunk Range 2MB (Bilibili CDN chặn request không có Range đóng)."""
-    base_headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
+class _SenseVoiceWorker(_WhisperWorker):
+    """SenseVoice-Small (sherpa-onnx): nhanh hơn Whisper nhiều lần trên CPU, chuẩn hơn với Trung / Anh / Nhật / Hàn."""
+
+    def __init__(self, py_exe: str, model_dir: str):
+        super().__init__(py_exe)
+        self.model_dir = model_dir
+
+    def __enter__(self):
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        script = str(Path(__file__).with_name("asr_worker.py"))
+        self.proc = subprocess.Popen([self.py_exe, script, self.model_dir], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                     errors="replace", env=env, creationflags=NO_WINDOW)
+        self.err_tail = deque(maxlen=30)
+        self.io_lock = threading.Lock()
+
+        def drain(f=self.proc.stderr, tail=self.err_tail):
+            for ln in f:
+                tail.append(ln.rstrip())
+        threading.Thread(target=drain, daemon=True).start()
+        ready = self.proc.stdout.readline()
+        if not ready.startswith("READY"):
+            self.proc.wait(timeout=5)
+            raise RuntimeError("Không bật được SenseVoice: " + " | ".join(list(self.err_tail)[-4:])[-300:])
+        return self
+
+
+def sensevoice_dir(roots) -> str | None:
+    """Thư mục model SenseVoice (data\\models\\sensevoice) nếu đủ file."""
+    for r in roots:
+        d = Path(r) / "models" / "sensevoice"
+        if all((d / f).is_file() for f in ("model.int8.onnx", "tokens.txt", "silero_vad.onnx")):
+            return str(d)
+    return None
+
+
+_SHARED: dict = {}
+_SHARED_LOCK = threading.Lock()
+
+
+class _shared_whisper:
+    """Bộ tách lời nạp sẵn MỘT lần rồi giữ cho mọi video sau (trước đây mỗi video bật lại model mất 2–4 s).
+    Có model SenseVoice thì dùng SenseVoice, lỗi thì lùi về Whisper."""
+
+    def __init__(self, py_exe: str, model_dir: str | None = None):
+        self.py_exe = py_exe
+        self.model_dir = model_dir
+
+    def __enter__(self):
+        with _SHARED_LOCK:
+            kind = "sv" if self.model_dir else "whisper"
+            w = _SHARED.get(kind)
+            if w is None or not w.alive():
+                w = None
+                if kind == "sv":
+                    try:
+                        w = _SenseVoiceWorker(self.py_exe, self.model_dir).__enter__()
+                    except Exception as e:   # noqa: BLE001
+                        _log(f"SenseVoice lỗi, dùng Whisper: {e}")
+                        kind = "whisper"
+                        w = _SHARED.get(kind)
+                        if w is not None and not w.alive():
+                            w = None
+                if w is None:
+                    w = _WhisperWorker(self.py_exe).__enter__()
+                _SHARED[kind] = w
+                _log(f"bộ tách lời: {'SenseVoice' if kind == 'sv' else 'Whisper small'}")
+        try:
+            w.transcribe(Path("__RESET__"))   # video mới: quên ngôn ngữ của video trước
+        except Exception:   # noqa: BLE001
+            pass
+        return w
+
+    def __exit__(self, *_exc):
+        return False   # giữ Whisper chạy cho video sau
+
+
+def preload_whisper(model_dir: str | None = None):
+    """Bật sẵn bộ tách lời (SenseVoice nếu có, không thì Whisper) để video đầu tiên khỏi chờ nạp model."""
+    try:
+        with _shared_whisper(_console_python(), model_dir):
+            pass
+    except Exception:   # noqa: BLE001
+        pass
+
+
+def _build_http_headers(referer: str = "", extra_headers: dict | None = None) -> dict[str, str]:
+    base = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    }
     if referer:
-        base_headers["Referer"] = referer
+        base["Referer"] = referer
+    if extra_headers:
+        for k, v in extra_headers.items():
+            if isinstance(k, str) and isinstance(v, str) and v.strip():
+                base[k] = v.strip()
+    return base
+
+
+def _download_http_stream(
+    stream_url: str,
+    dst: Path,
+    referer: str = "",
+    extra_headers: dict | None = None,
+) -> bool:
+    """Tải stream DASH/HTTP theo từng chunk Range 2MB (tránh CDN chặn request không có Range)."""
+    base_headers = _build_http_headers(referer, extra_headers)
     chunk = 2 << 20
     pos = 0
     total = None
@@ -136,10 +317,35 @@ def _download_http_stream(stream_url: str, dst: Path, referer: str = "") -> bool
         return False
 
 
-def _slice_wav(ffmpeg: str, src: str, dst: Path, offset: float, duration: float, referer: str = "") -> bool:
+def _download_http_head(stream_url: str, dst: Path, nbytes: int, referer: str = "",
+                        extra_headers: dict | None = None) -> bool:
+    """Tải nbytes đầu của luồng (Range) — đủ cho vài chục giây âm thanh."""
+    try:
+        headers = _build_http_headers(referer, extra_headers)
+        headers["Range"] = f"bytes=0-{nbytes - 1}"
+        req = urllib.request.Request(stream_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp, open(dst, "wb") as out:
+            out.write(resp.read(nbytes))
+        return dst.stat().st_size > 12800
+    except Exception as e:   # noqa: BLE001
+        _log(f"tải đầu luồng lỗi: {type(e).__name__}: {e}")
+        return False
+
+
+def _slice_wav(
+    ffmpeg: str,
+    src: str,
+    dst: Path,
+    offset: float,
+    duration: float,
+    referer: str = "",
+    extra_headers: dict | None = None,
+) -> bool:
     cmd = [ffmpeg, "-y"]
-    if referer and src.startswith("http"):
-        cmd += ["-headers", f"Referer: {referer}\r\nUser-Agent: Mozilla/5.0\r\n"]
+    if src.startswith("http") and (referer or extra_headers):
+        hdrs = _build_http_headers(referer, extra_headers)
+        hdr_str = "".join(f"{k}: {v}\r\n" for k, v in hdrs.items())
+        cmd += ["-headers", hdr_str]
     cmd += [
         "-ss", f"{offset:.3f}",
         "-t", f"{duration:.3f}",
@@ -147,7 +353,10 @@ def _slice_wav(ffmpeg: str, src: str, dst: Path, offset: float, duration: float,
         "-vn", "-ac", "1", "-ar", "16000",
         str(dst), "-loglevel", "error",
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+                       creationflags=NO_WINDOW)
+    if r.returncode != 0:
+        _log(f"ffmpeg tách tiếng lỗi ({ffmpeg}): {(r.stderr or '').strip()[-300:]}")
     # 16 kHz mono 16-bit PCM = 32,000 bytes/giây; < 0.4s (< 12,800 bytes) coi như hết file
     return r.returncode == 0 and dst.exists() and dst.stat().st_size > 12800
 
@@ -158,7 +367,7 @@ def _is_bilibili(url: str) -> bool:
 
 def _normalize_bilibili_url(url: str) -> str:
     """Chuyển link localized (vd bilibili.com/en/video/BV...) về bilibili.com/video/BV... để yt-dlp dùng extractor BiliBili chuẩn."""
-    m = re.match(r"^https?://(?:www\.|m\.)?bilibili\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?video/(BV[0-9A-Za-z]+|av\d+)(.*)$", url, re.I)
+    m = re.match(r"^https?://(?:www\.|m\.)?bilibili\.com/(?:[a-z]{2}(?:-[a-z]{2,4})?/)?video/(BV[0-9A-Za-z]+|av\d+)(.*)$", url, re.I)
     if m:
         vid, rest = m.group(1), m.group(2)
         p_m = re.search(r"[?&](p=\d+)", rest)
@@ -167,8 +376,8 @@ def _normalize_bilibili_url(url: str) -> str:
 
 
 def _yt_dlp_base(url: str, yt_dlp: str) -> list[str]:
-    cmd = [yt_dlp, "--no-warnings", "--no-playlist"]
-    if "youtube.com" in url or "youtu.be" in url:
+    cmd = (list(yt_dlp) if isinstance(yt_dlp, (list, tuple)) else [yt_dlp]) + ["--no-warnings", "--no-playlist"]
+    if ("youtube.com" in url or "youtu.be" in url) and not any("--js-runtimes" == a for a in cmd):
         cmd += ["--js-runtimes", "node", "--remote-components", "ejs:github"]
     elif _is_bilibili(url):
         cmd += ["--referer", "https://www.bilibili.com/"]
@@ -195,11 +404,25 @@ def _try_bilibili_subtitles(url: str, yt_dlp: str, tmp_dir: Path) -> str:
     return ""
 
 
-def stream_srt_from_url(url: str, on_chunk, on_status=None, should_stop=None):
+def stream_srt_from_url(
+    url: str,
+    on_chunk,
+    on_status=None,
+    should_stop=None,
+    media_url: str = "",
+    media_headers: dict | None = None,
+    resume_segs: list | None = None,
+    resume_offset: float = 0.0,
+    on_progress=None,
+    asr_model_dir: str | None = None,
+):
     """Tải audio & tách phụ đề từng đoạn cho clip dài.
 
-    Gọi `on_chunk(srt_chunk, title, is_final, full_srt)` theo từng đoạn.
-    Đoạn 30s đầu tiên có kết quả ngay sau ~4-6s, các đoạn 60s sau chạy nối tiếp.
+    resume_segs / resume_offset: lần trước đã tách tới đâu (cache dở dang) → tách tiếp từ đó.
+    on_progress(all_segs, offset): gọi sau mỗi đoạn, để lưu cache dở dang.
+
+    Nếu có `media_url` bắt trực tiếp từ trình duyệt (webRequest), dùng thẳng `ffmpeg`
+    với `media_headers` để tách audio mà không cần qua `yt-dlp`.
     """
     url = url.strip()
     if not url:
@@ -207,49 +430,67 @@ def stream_srt_from_url(url: str, on_chunk, on_status=None, should_stop=None):
     if _is_bilibili(url):
         url = _normalize_bilibili_url(url)
 
-    yt_dlp = shutil.which("yt-dlp") or "yt-dlp"
-    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
-    py_exe = sys.executable
+    yt_dlp = _yt_dlp_cmd()
+    ffmpeg = _ffmpeg()
+    py_exe = _console_python()
 
     with tempfile.TemporaryDirectory(prefix="talivedub_url_") as tmp:
         tmp_dir = Path(tmp)
         if on_status:
             on_status("Đang lấy thông tin video…")
 
-        title = "Video từ link"
+        title = ""   # không lấy được tên → app dùng tên trang (tiêu đề tab)
         stream_url = ""
-        try:
-            p = subprocess.run(
-                _yt_dlp_base(url, yt_dlp) + ["-f", "bestaudio[ext=m4a]/bestaudio/best", "--print", "%(title)s", "-g", url],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25,
-            )
-            if p.returncode == 0 and p.stdout.strip():
-                lines = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
-                if lines and lines[-1].startswith("http"):
-                    stream_url = lines[-1]
-                    if len(lines) >= 2:
-                        title = lines[0][:100]
-        except Exception as exc:
-            print(f"[url_extract] -g failed for {url}: {exc}", flush=True)
+        direct_mode = bool(media_url and media_url.startswith("http"))
+        if direct_mode:
+            stream_url = media_url
+        else:
+            try:
+                p = subprocess.run(
+                    _yt_dlp_base(url, yt_dlp) + ["-f", "bestaudio[ext=m4a]/bestaudio/best", "--print", "%(title)s", "-g", url],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25,
+                )
+                if p.returncode == 0 and p.stdout.strip():
+                    lines = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
+                    if lines and lines[-1].startswith("http"):
+                        stream_url = lines[-1]
+                        if len(lines) >= 2:
+                            title = lines[0][:100]
+            except Exception as exc:
+                _log(f"-g failed for {url}: {exc}")
 
-        all_segs: list[dict] = []
-        next_idx = 1
-        offset = 0.0
+        all_segs: list[dict] = list(resume_segs or [])
+        next_idx = len(all_segs) + 1
+        offset = float(resume_offset) if all_segs else 0.0
 
-        if _is_bilibili(url):
+        def progress():
+            if on_progress:
+                try:
+                    on_progress(all_segs, offset)
+                except Exception:   # noqa: BLE001
+                    pass
+
+        if _is_bilibili(url) and offset == 0.0:
             cc_srt = _try_bilibili_subtitles(url, yt_dlp, tmp_dir)
             if cc_srt:
                 on_chunk(cc_srt, title, True, cc_srt)
                 return
 
         referer = "https://www.bilibili.com/" if _is_bilibili(url) else ""
-        with _WhisperWorker(py_exe) as worker:
+        hdrs = media_headers if direct_mode else None
+        with _shared_whisper(py_exe, asr_model_dir) as worker:
             # 1) Fast-start: lấy 30s đầu trực tiếp từ stream URL nếu có
-            if stream_url:
+            if stream_url and offset == 0.0:
                 if on_status:
-                    on_status("Đang tách 30 giây đầu tiên để phát ngay…")
+                    on_status("Đang tách mấy câu đầu để phát ngay…")
                 first_wav = tmp_dir / "chunk_0.wav"
-                if _slice_wav(ffmpeg, stream_url, first_wav, 0.0, _FIRST_CHUNK_SEC, referer=referer):
+                ok = _slice_wav(ffmpeg, stream_url, first_wav, 0.0, _FIRST_CHUNK_SEC, referer=referer, extra_headers=hdrs)
+                if not ok and stream_url.startswith("http"):
+                    # CDN (Bilibili) chặn ffmpeg đọc thẳng (403) → tải ~1,5 MB đầu bằng Range như trình duyệt rồi tách
+                    head = tmp_dir / "head.m4a"
+                    if _download_http_head(stream_url, head, 1_500_000, referer=referer, extra_headers=hdrs):
+                        ok = _slice_wav(ffmpeg, str(head), first_wav, 0.0, _FIRST_CHUNK_SEC)
+                if ok:
                     segs0 = worker.transcribe(first_wav, 0.0)
                     if segs0:
                         all_segs.extend(segs0)
@@ -257,6 +498,12 @@ def stream_srt_from_url(url: str, on_chunk, on_status=None, should_stop=None):
                         next_idx += len(segs0)
                         on_chunk(chunk_srt, title, False, "")
                     offset = _FIRST_CHUNK_SEC
+                    progress()
+                elif direct_mode:
+                    # Nếu media_url từ trình duyệt chỉ là video-only hoặc hết hạn, fallback sang yt-dlp
+                    direct_mode = False
+                    stream_url = ""
+                    hdrs = None
 
             if should_stop and should_stop():
                 return
@@ -265,12 +512,43 @@ def stream_srt_from_url(url: str, on_chunk, on_status=None, should_stop=None):
             if on_status:
                 on_status("Đang tải audio nền để tách tiếp phần sau…")
             downloaded = None
-            if _is_bilibili(url) and stream_url:
-                bili_audio = tmp_dir / "audio.m4a"
-                if _download_http_stream(stream_url, bili_audio, referer=referer):
-                    downloaded = bili_audio
-                else:
-                    print(f"[url_extract] _download_http_stream failed for {url}", flush=True)
+            if stream_url and (direct_mode or _is_bilibili(url)):
+                ext = ".m3u8" if ".m3u8" in stream_url.lower() else ".m4a"
+                if ext == ".m4a":
+                    bili_audio = tmp_dir / "audio.m4a"
+                    if _download_http_stream(stream_url, bili_audio, referer=referer, extra_headers=hdrs):
+                        downloaded = bili_audio
+                    else:
+                        _log(f"_download_http_stream failed for {url}")
+            if downloaded is None and direct_mode and stream_url:
+                # Cho HLS (.m3u8) hoặc stream không hỗ trợ Range, tách trực tiếp bằng ffmpeg qua offset
+                chunk_idx = 1
+                while True:
+                    if should_stop and should_stop():
+                        return
+                    dur = _chunk_len(offset)
+                    wav_k = tmp_dir / f"chunk_{chunk_idx}.wav"
+                    if not _slice_wav(ffmpeg, stream_url, wav_k, offset, dur, referer=referer, extra_headers=hdrs):
+                        break
+                    if on_status:
+                        mins, secs = int(offset // 60), int(offset % 60)
+                        on_status(f"Đang tách lời thoại đoạn {mins:02d}:{secs:02d}…")
+                    segs_k = worker.transcribe(wav_k, offset)
+                    try:
+                        wav_k.unlink()
+                    except OSError:
+                        pass
+                    if segs_k:
+                        all_segs.extend(segs_k)
+                        chunk_srt = _segs_to_srt(segs_k, next_idx)
+                        next_idx += len(segs_k)
+                        on_chunk(chunk_srt, title, False, "")
+                    offset += dur
+                    progress()
+                    chunk_idx += 1
+                if all_segs:
+                    on_chunk("", title, True, _segs_to_srt(all_segs, 1))
+                    return
             if downloaded is None:
                 raw_audio = tmp_dir / "audio.%(ext)s"
                 dl = subprocess.run(
@@ -293,7 +571,7 @@ def stream_srt_from_url(url: str, on_chunk, on_status=None, should_stop=None):
             while True:
                 if should_stop and should_stop():
                     return
-                dur = _FIRST_CHUNK_SEC if offset == 0.0 else _NEXT_CHUNK_SEC
+                dur = _chunk_len(offset)
                 wav_k = tmp_dir / f"chunk_{chunk_idx}.wav"
                 if not _slice_wav(ffmpeg, str(downloaded), wav_k, offset, dur):
                     break
@@ -312,6 +590,7 @@ def stream_srt_from_url(url: str, on_chunk, on_status=None, should_stop=None):
                     next_idx += len(segs_k)
                     on_chunk(chunk_srt, title, False, "")
                 offset += dur
+                progress()
                 chunk_idx += 1
 
         if not all_segs:
