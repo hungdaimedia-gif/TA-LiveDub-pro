@@ -1,7 +1,7 @@
-//! Giọng đọc neural của TA-LiveDub: Piper (nhanh) và VieNeu (tự nhiên nhất).
+//! Giọng đọc neural của HDS-Play (trước đây TA-LiveDub): Piper (nhanh) và VieNeu (tự nhiên nhất).
 //!
 //! Bản Rust của `talivedub/voices.py`: tìm thư mục dữ liệu giống app Python (đọc
-//! `%APPDATA%\TA-LiveDub\settings.json`, rồi thư mục của TA-LiveSub), liệt kê đúng các giọng đã cài,
+//! `%APPDATA%\HDS-Play\settings.json` (hoặc TA-LiveDub của bản cũ), rồi thư mục của TA-LiveSub), liệt kê đúng các giọng đã cài,
 //! và nói chuyện với `tts/piper_server.py`, `tts/vieneu_server.py` theo cùng giao thức:
 //! khởi động xong máy chủ ghi u32 = 1; mỗi dòng JSON gửi vào, máy chủ trả u32 sample rate,
 //! rồi các khối [u32 độ dài][PCM int16 mono], kết thúc bằng u32 = 0.
@@ -177,24 +177,31 @@ fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
-/// Cài đặt người dùng của app TA-LiveDub (để lấy giọng đang chọn).
+/// Cài đặt người dùng của app HDS-Play (trước bản 3.1 là TA-LiveDub), để lấy giọng đang chọn.
 pub fn livedub_settings() -> Option<serde_json::Value> {
-    let p = match config_base() {
-        Some(b) => b.join("TA-LiveDub").join("settings.json"),
-        None => home()?.join(".talivedub").join("settings.json"),
+    let candidates: Vec<PathBuf> = match config_base() {
+        Some(b) => vec![b.join("HDS-Play").join("settings.json"), b.join("TA-LiveDub").join("settings.json")],
+        None => {
+            let h = home()?;
+            vec![h.join(".hdsplay").join("settings.json"), h.join(".talivedub").join("settings.json")]
+        }
     };
-    read_json(&p)
+    candidates.iter().find_map(|p| read_json(p))
 }
 
-/// Các thư mục dữ liệu theo thứ tự app Python dùng: của TA-LiveDub, rồi của TA-LiveSub.
+/// Các thư mục dữ liệu theo thứ tự app Python dùng: của HDS-Play, rồi của TA-LiveSub.
 pub fn data_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    let mine = std::env::var_os("LIVEDUB_DATA").map(PathBuf::from).or_else(|| {
+    let mine = std::env::var_os("HDSPLAY_DATA").or_else(|| std::env::var_os("LIVEDUB_DATA")).map(PathBuf::from).or_else(|| {
         livedub_settings()
             .and_then(|s| s.get("data_dir")?.as_str().map(PathBuf::from))
             .filter(|p| !p.as_os_str().is_empty())
     });
-    if let Some(d) = mine.or_else(|| home().map(|h| h.join("TA-LiveDub Data"))) {
+    let default = home().map(|h| {
+        let (new, old) = (h.join("HDS-Play Data"), h.join("TA-LiveDub Data"));
+        if old.exists() && !new.exists() { old } else { new }
+    });
+    if let Some(d) = mine.or(default) {
         roots.push(d);
     }
     let sub_cfg = match config_base() {

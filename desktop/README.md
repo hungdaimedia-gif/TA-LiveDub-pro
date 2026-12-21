@@ -1,4 +1,4 @@
-# TA-LiveDub · bản thử Tauri 2
+# HDS-Play · bản thử Tauri 2
 
 Bản thử nhỏ để đánh giá hướng đa nền tảng: một cửa sổ Tauri phát file giọng đọc WAV qua lõi Rust
 `crates/dub-audio` (tách từ `rust_audio`, không phụ thuộc Python). Chưa có dịch, phụ đề hay extension.

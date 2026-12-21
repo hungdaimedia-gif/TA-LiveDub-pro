@@ -51,7 +51,7 @@ struct EngineDto {
 struct CatalogDto {
     roots: Vec<String>,
     engines: Vec<EngineDto>,
-    /// Bộ đọc và giọng đang chọn trong app TA-LiveDub hiện tại (settings.json), nếu có.
+    /// Bộ đọc và giọng đang chọn trong app HDS-Play hiện tại (settings.json), nếu có.
     selected_engine: Option<String>,
     selected_piper: Option<String>,
     selected_vieneu: Option<String>,
@@ -289,5 +289,5 @@ fn main() {
         .manage(AppState { player: Player::new(), clip: Mutex::new(None), piper: Mutex::new(None), vieneu: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![audio_info, status, load_wav, use_test_tone, play, stop, set_volume, voice_catalog, speak])
         .run(tauri::generate_context!())
-        .expect("không khởi động được TA-LiveDub");
+        .expect("không khởi động được HDS-Play");
 }

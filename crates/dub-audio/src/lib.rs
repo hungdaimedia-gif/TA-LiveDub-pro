@@ -1,4 +1,4 @@
-//! Lõi âm thanh của TA-LiveDub, viết bằng Rust thuần (không phụ thuộc Python).
+//! Lõi âm thanh của HDS-Play, viết bằng Rust thuần (không phụ thuộc Python).
 //!
 //! Tách từ `rust_audio/src/lib.rs` để dùng chung cho mọi bản: app Tauri gọi thẳng,
 //! module PyO3 của app Python sau này chỉ còn là lớp bọc mỏng quanh crate này.
