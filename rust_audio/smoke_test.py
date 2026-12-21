@@ -8,6 +8,13 @@ import time
 
 import numpy as np
 
+# Cửa sổ lệnh / file log trên Windows mặc định cp1252: không in được tiếng Việt có dấu.
+for stream in (sys.stdout, sys.stderr):
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else "talivedub")
 import talivedub_audio_rs as rs  # noqa: E402
 
