@@ -10,11 +10,11 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "TA-LiveDub · bản thử Tauri",
-        "width": 760,
-        "height": 680,
-        "minWidth": 560,
-        "minHeight": 520
+        "title": "TA-LiveDub (bản thử Tauri)",
+        "width": 1240,
+        "height": 820,
+        "minWidth": 980,
+        "minHeight": 640
       }
     ],
     "security": {
@@ -35,7 +35,10 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["Vietnamese", "English"]
+        "languages": [
+          "Vietnamese",
+          "English"
+        ]
       }
     }
   }

@@ -3,67 +3,133 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TA-LiveDub · bản thử Tauri</title>
+  <title>TA-LiveDub</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>TA-LiveDub <span class="tag">bản thử Tauri 2</span></h1>
-    <p class="lead">Giọng đọc được đổi tần số, co giãn tốc độ, chuẩn hoá âm lượng và phát hoàn toàn bằng lõi Rust <code>dub-audio</code>, không cần Python.</p>
-  </header>
+<div class="app">
 
-  <section class="card">
-    <h2>Loa đang dùng</h2>
-    <dl class="grid" id="device">
-      <dt>Thiết bị</dt><dd id="dev-name">Đang mở…</dd>
-      <dt>Tần số</dt><dd id="dev-rate">–</dd>
-      <dt>Kênh</dt><dd id="dev-ch">–</dd>
-      <dt>Hệ âm thanh</dt><dd id="dev-host">–</dd>
-    </dl>
-    <p class="error" id="dev-error" hidden></p>
-    <button class="ghost" id="btn-recheck">Kiểm tra lại loa</button>
-  </section>
+  <!-- ============================================================ cột trái: cài đặt -->
+  <aside class="sidebar">
+    <div class="eyebrow">TA-LIVEDUB</div>
+    <h1 class="large-title">Cài đặt</h1>
 
-  <section class="card">
-    <h2>Giọng đọc</h2>
-    <div class="row">
-      <button id="btn-open">Chọn file WAV…</button>
-      <button class="ghost" id="btn-tone">Dùng âm thử</button>
+    <div class="section">Dịch và đọc trên</div>
+    <div class="card">
+      <div class="row"><div class="seg" data-name="compute"><button class="on">Máy này</button><button>Máy ngoài</button></div></div>
+      <div class="row last" id="compute-remote" hidden>
+        <div class="stack">
+          <span class="row-label">Địa chỉ</span>
+          <div class="inline"><input placeholder="IP máy chạy TA-LiveSub Server, ví dụ 192.168.1.20"><button>Tìm máy</button></div>
+        </div>
+      </div>
     </div>
-    <p class="muted" id="clip">Chưa chọn. Dùng file WAV xuất từ Piper, VieNeu hoặc bất kỳ giọng nào.</p>
+    <p class="footnote">Máy ngoài: máy khác trong mạng nhà chạy TA-LiveSub Server làm phần nặng (model dịch và giọng đọc). Máy này chỉ phát giọng và hạ tiếng video.</p>
 
-    <label class="slider">
-      <span>Tốc độ đọc <b id="rate-val">1,00×</b></span>
-      <input type="range" id="rate" min="0.8" max="1.5" step="0.05" value="1">
-      <small>App chính giới hạn ở 1,3× để giọng không bị vội.</small>
-    </label>
-    <label class="slider">
-      <span>Âm lượng <b id="vol-val">100%</b></span>
-      <input type="range" id="vol" min="0" max="1.5" step="0.05" value="1">
-    </label>
-    <label class="check"><input type="checkbox" id="norm" checked> Chuẩn hoá âm lượng (RMS 0,14)</label>
-
-    <div class="row">
-      <button class="primary" id="btn-play" disabled>Phát</button>
-      <button class="ghost" id="btn-stop" disabled>Dừng (nhỏ dần)</button>
+    <div class="section">Âm lượng &amp; tốc độ</div>
+    <div class="card">
+      <div class="row">
+        <div class="stack">
+          <div class="spread"><span class="row-label">Giọng đọc</span><span class="value" id="vol-val">100%</span></div>
+          <input type="range" id="vol" min="0" max="2" step="0.01" value="1">
+        </div>
+      </div>
+      <div class="row">
+        <div class="stack">
+          <div class="spread"><span class="row-label">Video gốc khi đang đọc</span><span class="value" id="duck-val">25%</span></div>
+          <input type="range" id="duck" min="0" max="1" step="0.01" value="0.25">
+        </div>
+      </div>
+      <div class="row last">
+        <div class="stack">
+          <div class="spread"><span class="row-label">Tốc độ đọc</span><span class="value" id="rate-val">×1,00</span></div>
+          <input type="range" id="rate" min="0.8" max="1.4" step="0.05" value="1">
+        </div>
+      </div>
     </div>
-    <div class="progress"><div id="bar"></div></div>
-    <p class="muted" id="remain">&nbsp;</p>
+
+    <div class="section">Nguồn: Chrome (extension)</div>
+    <div class="card">
+      <div class="row"><span class="status-dot ok"></span><span>Đã ghép đôi với TA-LiveDub Companion</span></div>
+      <div class="row last spread"><button class="plain">Cách cài extension…</button><button class="plain">Huỷ ghép đôi</button></div>
+    </div>
+
+    <div class="section">Dịch</div>
+    <div class="card">
+      <div class="row"><div class="seg" data-name="tier"><button class="on">Trên máy</button><button>Máy khác</button><button>API</button></div></div>
+      <div class="row spread"><span class="row-label">Model dịch</span>
+        <select><option>Gemma 4 E4B</option><option>Gemma 3 4B</option><option>Qwen3.5 4B</option></select></div>
+      <div class="row"><span class="caption">5,2 GB. Dịch đúng nghĩa và tự nhiên nhất. Cần card từ 8 GB.</span></div>
+      <div class="row spread"><span class="row-label">Ngôn ngữ gốc</span>
+        <select><option>Tự nhận</option><option>Tiếng Anh</option><option>Tiếng Trung</option><option>Tiếng Nhật</option><option>Tiếng Hàn</option></select></div>
+      <div class="row"><input placeholder="Tên riêng giữ nguyên (cách nhau dấu phẩy)"></div>
+      <div class="row last spread"><span class="row-label">Lọc từ khi livestream</span><button class="toggle" role="switch" aria-checked="false"></button></div>
+    </div>
+
+    <div class="section">Giọng đọc</div>
+    <div class="card">
+      <div class="row spread"><span class="row-label">Bộ đọc</span>
+        <select><option>Neural cao cấp (VieNeu)</option><option>Neural nhanh (Piper)</option><option>Giọng hệ thống</option></select></div>
+      <div class="row spread"><span class="row-label">Giọng</span>
+        <select><option>Ngọc Huyền — Nữ, miền Bắc</option><option>Quang Huy — Nam, miền Bắc</option></select></div>
+      <div class="row">
+        <div class="stack">
+          <span class="row-label">Câu dài hơn khe</span>
+          <select><option>Đọc nhanh hơn, tràn sang khoảng lặng</option><option>Cắt khi tới câu sau</option></select>
+        </div>
+      </div>
+      <div class="row last">
+        <div class="stack">
+          <span class="row-label">Nghe thử giọng (lõi Rust)</span>
+          <div class="inline"><button id="btn-open">Chọn file WAV…</button><button id="btn-tone">Âm thử</button></div>
+          <span class="caption" id="clip">Chưa chọn file. Dùng WAV xuất từ Piper hoặc VieNeu.</span>
+        </div>
+      </div>
+    </div>
+    <p class="footnote">Giọng tự đọc nhanh hơn (tối đa ×1,3) cho vừa thời gian câu; vẫn dài thì đọc tràn sang khoảng lặng, rồi cắt khi tới câu sau.</p>
+
+    <div class="section">Lõi âm thanh</div>
+    <div class="card">
+      <div class="row spread"><span class="row-label">Loa</span><span class="value" id="dev-name">Đang mở…</span></div>
+      <div class="row spread"><span class="row-label">Định dạng</span><span class="value" id="dev-fmt">–</span></div>
+      <div class="row spread"><span class="row-label">Xử lý lần phát cuối</span><span class="value mono" id="t-total">–</span></div>
+      <div class="row last"><button class="plain" id="btn-recheck">Kiểm tra lại loa</button></div>
+    </div>
+    <p class="error footnote" id="dev-error" hidden></p>
+  </aside>
+
+  <!-- ============================================================ bên phải: lồng tiếng -->
+  <main class="main">
+    <div class="eyebrow">YOUTUBE · CHROME</div>
+    <h1 class="large-title">Lồng tiếng Việt</h1>
+    <div class="video-title">How transformers work, explained visually</div>
+    <div class="status" id="status">Đã dịch 12/12 câu · sẵn sàng đọc</div>
+    <div class="caption">Bản xem trước giao diện · danh sách câu là dữ liệu mẫu, nút ▶ phát giọng đã chọn qua lõi Rust</div>
+
+    <div class="url-row">
+      <input placeholder="Dán link Facebook Reel / TikTok / YouTube ngắn để tải audio & dịch nhanh…">
+      <button class="primary" disabled>Tải &amp; Dịch link</button>
+    </div>
+
+    <div class="actions">
+      <button>Dịch lại</button>
+      <button>Xuất .srt tiếng Việt</button>
+      <span class="grow"></span>
+      <button>Dán phụ đề khác</button>
+    </div>
+
+    <div class="player">
+      <button class="metal" id="btn-play" title="Phát">▶</button>
+      <span class="time" id="time">0:00 / 0:00</span>
+      <div class="seek"><div id="bar"></div></div>
+      <select id="video-rate"><option>0,75×</option><option selected>1×</option><option>1,25×</option><option>1,5×</option></select>
+    </div>
     <p class="error" id="play-error" hidden></p>
-  </section>
 
-  <section class="card">
-    <h2>Lần phát gần nhất</h2>
-    <table>
-      <tbody>
-        <tr><th>Đổi tần số về 48 kHz</th><td id="t-res">–</td></tr>
-        <tr><th>Co giãn tốc độ (WSOLA)</th><td id="t-str">–</td></tr>
-        <tr><th>Chuẩn hoá âm lượng</th><td id="t-norm">–</td></tr>
-        <tr><th>Độ dài gốc → sau co giãn</th><td id="t-len">–</td></tr>
-      </tbody>
-    </table>
-  </section>
-
-  <script src="app.js"></script>
+    <div class="caption" id="count">12 câu · đã có giọng 12</div>
+    <ul class="cues" id="cues"></ul>
+  </main>
+</div>
+<script src="app.js"></script>
 </body>
 </html>
