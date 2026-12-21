@@ -26,6 +26,8 @@ pub struct DeviceInfo {
 #[derive(Clone, Debug, Default)]
 pub struct PlayerStatus {
     pub playing: bool,
+    /// Đang nhỏ dần sau lệnh `stop(fade > 0)`.
+    pub fading: bool,
     /// Giây còn lại của clip đang phát.
     pub remaining: f32,
     /// Số clip đã phát xong (tăng mỗi khi một clip kết thúc hoặc bị dừng).
@@ -46,6 +48,7 @@ struct Shared {
     play: Mutex<PlayState>,
     gain_bits: AtomicU32,
     playing: AtomicBool,
+    fading: AtomicBool,
     remaining_bits: AtomicU32,
     finished: AtomicU64,
     device: Mutex<Option<DeviceInfo>>,
@@ -82,6 +85,7 @@ impl Player {
             play: Mutex::new(PlayState { buf: Vec::new(), pos: 0.0, fade_left: 0.0, fade_total: 0.0, active: false }),
             gain_bits: AtomicU32::new(1.0f32.to_bits()),
             playing: AtomicBool::new(false),
+            fading: AtomicBool::new(false),
             remaining_bits: AtomicU32::new(0f32.to_bits()),
             finished: AtomicU64::new(0),
             device: Mutex::new(None),
@@ -160,6 +164,7 @@ impl Player {
         st.fade_total = 0.0;
         st.active = len > 0;
         self.shared.playing.store(len > 0, Ordering::Relaxed);
+        self.shared.fading.store(false, Ordering::Relaxed);
         self.shared.remaining_bits.store((len as f32 / SR as f32).to_bits(), Ordering::Relaxed);
         Ok(())
     }
@@ -173,6 +178,7 @@ impl Player {
         if fade > 0.0 {
             st.fade_total = (fade * SR as f32).max(1.0) as f64;
             st.fade_left = st.fade_total;
+            self.shared.fading.store(true, Ordering::Relaxed);
             return;
         }
         st.active = false;
@@ -180,12 +186,14 @@ impl Player {
         st.pos = 0.0;
         self.shared.finished.fetch_add(1, Ordering::Relaxed);
         self.shared.playing.store(false, Ordering::Relaxed);
+        self.shared.fading.store(false, Ordering::Relaxed);
         self.shared.remaining_bits.store(0f32.to_bits(), Ordering::Relaxed);
     }
 
     pub fn status(&self) -> PlayerStatus {
         PlayerStatus {
             playing: self.shared.playing.load(Ordering::Relaxed),
+            fading: self.shared.fading.load(Ordering::Relaxed),
             remaining: f32::from_bits(self.shared.remaining_bits.load(Ordering::Relaxed)),
             finished: self.shared.finished.load(Ordering::Relaxed),
             device: self.shared.device.lock().unwrap().clone(),
@@ -264,6 +272,7 @@ fn build_stream(sh: &Arc<Shared>) -> Result<cpal::Stream, String> {
             st.active = false;
             shared.finished.fetch_add(1, Ordering::Relaxed);
             shared.playing.store(false, Ordering::Relaxed);
+            shared.fading.store(false, Ordering::Relaxed);
             shared.remaining_bits.store(0f32.to_bits(), Ordering::Relaxed);
         } else {
             let rem = (len as f64 - st.pos) as f32 / SR as f32;
