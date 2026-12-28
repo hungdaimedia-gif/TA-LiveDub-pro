@@ -8,6 +8,8 @@ import time
 
 import numpy as np
 
+from .audio_recorder import AudioRecorder
+
 try:
     from . import talivedub_audio_rs as _rs
 except ImportError:
@@ -127,6 +129,7 @@ class ClipPlayer:
 
     def __init__(self, post=lambda fn: fn()):
         self.post = post
+        self.recorder = AudioRecorder()
         self._lock = threading.Lock()
         self._rs_player = _rs.RustClipPlayer() if _rs is not None else None
         self._rs_done_cb = None
@@ -262,6 +265,7 @@ class ClipPlayer:
 
     def play(self, clip: VoiceClip, rate: float, volume: float, on_done=None):
         data = clip.at_rate(rate)
+        self.recorder.write_f32(data, volume)
         if self._rs_player is not None:
             arr = np.ascontiguousarray(data, dtype=np.float32)
             with self._lock:

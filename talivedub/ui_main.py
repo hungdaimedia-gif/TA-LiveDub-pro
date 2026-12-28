@@ -10,9 +10,9 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QGuiApplication, QIcon, QStandardItemModel
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QStyledItemDelegate, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider,
                                QVBoxLayout, QWidget)
 
@@ -30,6 +30,26 @@ from .ui_widgets import Card, SegmentedControl, ToggleSwitch, footnote, section
 from .url_extract import extract_srt_from_url
 from .voices import WindowsSynth
 
+MARK_ROLE = Qt.UserRole + 1   # "speak" = câu đang đọc, "tr" = câu đang dịch
+
+
+class CueDelegate(QStyledItemDelegate):
+    """Tô câu đang đọc / đang dịch. Bảng màu (QSS ::item) che mất setBackground nên phải tự vẽ."""
+
+    def paint(self, painter, option, index):
+        mark = index.data(MARK_ROLE)
+        if mark:
+            r = option.rect
+            painter.save()
+            if mark == "speak":
+                painter.fillRect(r, QColor(0, 0, 0, 235))   # nền đen, không chói
+                painter.fillRect(QRect(r.left(), r.top(), 5, r.height()), QColor(240, 162, 74))   # vạch cam bên trái
+            else:
+                painter.fillRect(r, QColor(66, 165, 245, 28))
+                painter.fillRect(QRect(r.left(), r.top(), 3, r.height()), QColor(66, 165, 245, 160))
+            painter.restore()
+        super().paint(painter, option, index)
+
 IS_WINDOWS = sys.platform == "win32"
 
 
@@ -42,10 +62,10 @@ def open_path(p: Path):
 
 def extension_dir() -> Path:
     """Thư mục extension Chrome đi kèm app (dùng chung với bản Mac, không sửa)."""
-    p = resources.path("extension")
+    p = resources.path("HDS-Play")
     if p.exists():
         return p
-    return Path(__file__).resolve().parent.parent / "extension"   # chạy từ mã nguồn
+    return Path(__file__).resolve().parent.parent / "HDS-Play"   # chạy từ mã nguồn
 
 
 def dir_bytes(p: Path) -> int:
@@ -188,7 +208,7 @@ class MainWindow(QMainWindow):
         lay.setSpacing(0)
         scroll.setWidget(inner)
 
-        eyebrow = QLabel("TA-LIVEDUB")
+        eyebrow = QLabel("HDS-PLAY")
         eyebrow.setObjectName("eyebrow")
         title = QLabel("Cài đặt")
         title.setObjectName("largeTitle")
@@ -365,6 +385,12 @@ class MainWindow(QMainWindow):
         self.live_filter = ToggleSwitch()
         self.live_filter.toggled.connect(lambda on: self._set("live_filter", bool(on)))
         card.add_row("Lọc từ khi livestream", self.live_filter)
+        self.translate_full = ToggleSwitch()
+        self.translate_full.toggled.connect(lambda on: self._set("translate_full", bool(on)))
+        card.add_row("Dịch hết video khi rảnh", self.translate_full)
+        self.restart_on_reopen = ToggleSwitch()
+        self.restart_on_reopen.toggled.connect(lambda on: self._set("restart_on_reopen", bool(on)))
+        card.add_row("Mở lại video: đọc từ đầu", self.restart_on_reopen)
         self.translate_card = card
         lay.addWidget(card)
 
@@ -496,10 +522,15 @@ class MainWindow(QMainWindow):
         self.retranslate_btn.clicked.connect(self.c.retranslate)
         export = QPushButton("Xuất .srt tiếng Việt")
         export.clicked.connect(self._export)
+        self.download_btn = QPushButton("Tải video")
+        self.download_btn.setToolTip("Tải video đang xem về máy kèm phụ đề tiếng Việt.\n"
+                                     "Chỉ tải video của bạn, video được phép tải, hoặc để xem riêng.")
+        self.download_btn.clicked.connect(self.c.download_video)
         paste = QPushButton("Dán phụ đề khác")
         paste.clicked.connect(self._show_paste)
         actions.addWidget(self.retranslate_btn)
         actions.addWidget(export)
+        actions.addWidget(self.download_btn)
         actions.addStretch(1)
         actions.addWidget(paste)
         ll.addLayout(actions)
@@ -520,10 +551,23 @@ class MainWindow(QMainWindow):
             self.rate.addItem(label, r)
         self.rate.setCurrentIndex(1)
         self.rate.activated.connect(lambda _i: self.c.set_rate(self.rate.currentData()))
+        self.rec_fmt = QComboBox()
+        self.rec_fmt.addItem("OPUS", "opus")
+        self.rec_fmt.addItem("AAC", "m4a")
+        self.rec_fmt.setToolTip("Định dạng ghi âm (OPUS nhẹ nhất ~11 MB/giờ, AAC .m4a ~22 MB/giờ)")
+        self.rec_btn = QPushButton("● Ghi")
+        self.rec_btn.setToolTip("Ghi âm trực tiếp giọng TTS đang đọc ra file siêu nhẹ")
+        self.rec_btn.clicked.connect(self._toggle_record)
+        self.export_m4a_btn = QPushButton("⬇ .m4a")
+        self.export_m4a_btn.setToolTip("Xuất nhanh toàn bộ phụ đề đã dịch ra file .m4a (đặt tên theo tên video)")
+        self.export_m4a_btn.clicked.connect(self._toggle_export_m4a)
         bar.addWidget(self.play_btn)
         bar.addWidget(self.time_label)
         bar.addWidget(self.seek_slider, 1)
         bar.addWidget(self.rate)
+        bar.addWidget(self.rec_fmt)
+        bar.addWidget(self.rec_btn)
+        bar.addWidget(self.export_m4a_btn)
         ll.addLayout(bar)
 
         self.count_label = QLabel()
@@ -532,6 +576,7 @@ class MainWindow(QMainWindow):
         self.cue_list = QListWidget()
         self.cue_list.setWordWrap(True)
         self.cue_list.setUniformItemSizes(False)
+        self.cue_list.setItemDelegate(CueDelegate(self.cue_list))
         self.cue_list.itemClicked.connect(lambda it: self.c.preview(self.cue_list.row(it)))
         ll.addWidget(self.cue_list, 1)
         lay.addWidget(self.loaded_box, 1)
@@ -562,6 +607,8 @@ class MainWindow(QMainWindow):
         self.language.setCurrentIndex(max(0, self.language.findData(s.language)))
         self.names.setText(s.names)
         self.live_filter.setChecked(s.live_filter)
+        self.translate_full.setChecked(s.translate_full)
+        self.restart_on_reopen.setChecked(s.restart_on_reopen)
         self.overflow.setCurrentIndex(max(0, self.overflow.findData(s.overflow)))
         self._fill_engines()
         self._building = False
@@ -772,7 +819,7 @@ class MainWindow(QMainWindow):
             obj = "ok"
             if not link.supports_chat:
                 text += (f"\n⚠ Server bản {link.server_version or 'cũ'}: cài TA-LiveSub Server 1.2 trở lên "
-                         "trên máy đó để TA-LiveDub dịch được.")
+                         "trên máy đó để HDS-Play dịch được.")
                 obj = "warn"
         elif link.error:
             text, obj = f"● {link.error}. Đang thử nối lại…", "bad"
@@ -969,12 +1016,12 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("Cài extension Chrome")
         box.setTextFormat(Qt.RichText)
         box.setText(
-            "<b>Cài extension TA-LiveDub vào Chrome (một lần):</b><ol>"
+            "<b>Cài extension HDS-Play vào Chrome (một lần):</b><ol>"
             "<li>Mở trang <b>chrome://extensions</b> (dán vào thanh địa chỉ).</li>"
             "<li>Bật <b>Developer mode</b> ở góc trên bên phải.</li>"
             "<li>Bấm <b>Load unpacked</b> → chọn thư mục extension (nút \"Sao chép đường dẫn\" bên dưới, "
             "dán vào ô địa chỉ của hộp chọn thư mục).</li>"
-            "<li>Ghim biểu tượng TA-LiveDub trên thanh Chrome (hình mảnh ghép), bấm vào nó → "
+            "<li>Ghim biểu tượng HDS-Play trên thanh Chrome (hình mảnh ghép), bấm vào nó → "
             "<b>Ghép đôi với app</b> → app hỏi thì bấm <b>Cho phép</b>.</li></ol>"
             f"Thư mục extension:<br><code>{ext}</code><br><br>"
             "Phụ đề dán tay (SRT) ở khung bên phải vẫn dùng được để thử.")
@@ -992,7 +1039,7 @@ class MainWindow(QMainWindow):
         self.activateWindow()
         ok = ask(self, "Ghép đôi extension Chrome",
                  f"Extension Chrome muốn kết nối với {APP_NAME}:\n{ext_id}\n\n"
-                 "Chỉ bấm \"Cho phép\" nếu bạn vừa bấm \"Ghép đôi với app\" trong extension TA-LiveDub.",
+                 "Chỉ bấm \"Cho phép\" nếu bạn vừa bấm \"Ghép đôi với app\" trong extension HDS-Play.",
                  "Cho phép", "Từ chối")
         answer_box.answer(ok)
         QTimer.singleShot(300, self._refresh_ext)
@@ -1139,6 +1186,55 @@ class MainWindow(QMainWindow):
             Path(path).write_text(srt, "utf-8")
             self.c.status = f"Đã lưu {Path(path).name}"
 
+    def _toggle_export_m4a(self):
+        from .batch_export import BatchM4aExporter
+        if not hasattr(self, "_m4a_exporter"):
+            self._m4a_exporter = BatchM4aExporter()
+        exp = self._m4a_exporter
+        if exp.is_running:
+            exp.cancel()
+            self.export_m4a_btn.setText("⬇ .m4a")
+            self.export_m4a_btn.setStyleSheet("")
+            return
+        try:
+            out = exp.start(
+                self.c,
+                on_progress=lambda pct, _i, _tot: self.export_m4a_btn.setText(f"■ {pct}%"),
+                on_done=lambda _p: (
+                    self.export_m4a_btn.setText("⬇ .m4a"),
+                    self.export_m4a_btn.setStyleSheet(""),
+                ),
+            )
+            self.export_m4a_btn.setText("■ 0%")
+            self.export_m4a_btn.setStyleSheet("background:#0f766e;color:#fff;font-weight:bold;")
+            self.c.status = f"Bắt đầu xuất nhanh → {out.name}"
+        except Exception as e:
+            QMessageBox.warning(self, "Không xuất được .m4a", str(e))
+
+    def _toggle_record(self):
+        rec = self.c.player.recorder
+        if rec.is_recording:
+            out = rec.stop()
+            self.rec_btn.setText("● Ghi")
+            self.rec_btn.setStyleSheet("")
+            self.rec_fmt.setEnabled(True)
+            if out is not None:
+                kb = out.stat().st_size / 1024.0
+                self.c.status = f"Đã lưu ghi âm: {out.name} ({kb:.1f} KB) trong {out.parent}"
+            else:
+                self.c.status = "Đã dừng ghi âm (chưa có câu nào được đọc)."
+            self.c.post(lambda: None)
+            return
+        fmt = self.rec_fmt.currentData() or "opus"
+        try:
+            out = rec.start(fmt)
+            self.rec_btn.setText("■ Dừng")
+            self.rec_btn.setStyleSheet("background:#b91c1c;color:#fff;font-weight:bold;")
+            self.rec_fmt.setEnabled(False)
+            self.c.status = f"Đang ghi âm → {out.name} (lưu tự động khi bấm Dừng)"
+        except Exception as e:
+            QMessageBox.warning(self, "Không ghi âm được", str(e))
+
     def _seek_released(self):
         self._dragging = False
         self.c.seek(self.seek_slider.value() / 1000 * self.c.duration)
@@ -1153,6 +1249,8 @@ class MainWindow(QMainWindow):
             self._cues_dirty = True
         self._refresh_ext()
         self.video_title.setText(self.c.title)
+        self.download_btn.setText("Huỷ tải" if self.c.downloading else "Tải video")
+        self.download_btn.setEnabled(self.c.downloading or self.c.can_download)
         if self.c.piper and (self.engine.count() == 0):
             self._fill_engines()
 
@@ -1208,12 +1306,7 @@ class MainWindow(QMainWindow):
             for idx in affected:
                 if 0 <= idx < self.cue_list.count():
                     it = self.cue_list.item(idx)
-                    if idx == sp:
-                        it.setBackground(QBrush(QColor(240, 162, 74, 65)))
-                    elif idx in tr:
-                        it.setBackground(QBrush(QColor(66, 165, 245, 50)))
-                    else:
-                        it.setBackground(QBrush())
+                    it.setData(MARK_ROLE, "speak" if idx == sp else "tr" if idx in tr else None)
             if sp != self._last_speaking and sp is not None and sp < self.cue_list.count():
                 self.cue_list.scrollToItem(self.cue_list.item(sp), QListWidget.PositionAtCenter)
             self._last_speaking = sp
