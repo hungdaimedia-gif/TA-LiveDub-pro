@@ -1,7 +1,7 @@
 # PyInstaller: đóng gói HDS-Play thành thư mục dist\HDS-Play (HDS-Play.exe + thư viện).
 # Chạy qua build.bat, không cần gọi tay.
 datas = [("resources", "."), ("HDS-Play", "HDS-Play"),
-         ("talivedub/en_vi_doc.json", "talivedub"), ("talivedub/ten_rieng.json", "talivedub"), ("talivedub/han_viet.json", "talivedub"), ("talivedub/asr_worker.py", "talivedub")]   # từ điển đọc tiếng Anh, bộ tách lời SenseVoice   # extension Chrome đi kèm để người dùng "Load unpacked"
+         ("talivedub/en_vi_doc.json", "talivedub"), ("talivedub/ten_rieng.json", "talivedub"), ("talivedub/han_viet.json", "talivedub"), ("talivedub/asr_worker.py", "talivedub"), ("talivedub/voice_worker.py", "talivedub")]   # từ điển đọc tiếng Anh, bộ tách lời SenseVoice   # extension Chrome đi kèm để người dùng "Load unpacked"
 # PortAudio (DLL) của sounddevice: hook có sẵn trong pyinstaller-hooks-contrib tự gom.
 
 a = Analysis(

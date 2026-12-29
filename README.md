@@ -44,7 +44,9 @@ Bấm một nút trên video: HDS-Play lấy phụ đề (hoặc tự nghe lời
   phóng to tới từng câu. Kéo khối Lời đọc là đổi giờ đọc; kéo mép để giọng đọc vừa khối; `S` tách câu; tự thêm câu mới.
 - **Phụ đề kiểu CapCut** (font Be Vietnam Pro): một dòng sát đáy, 3 kiểu, 3 cỡ, cùng kiểu ở khung xem trước, lúc quay và file xuất.
   Ảnh / chữ trên timeline hiện chỉ có khi quay màn hình, chưa gắn vào file Xuất lồng tiếng.
-- **Khung xem trước** chạy khớp với lời đọc; **quay màn hình** tự ghép giọng; tab **Cắt & Xuất video**; **quét quảng cáo**.
+- **Khung xem trước** chạy khớp với lời đọc; **quay màn hình** tự ghép giọng; tab **Cắt & Xuất video** (cắt đoạn, khung dọc 9:16, viền đen, chèn chữ / ảnh / GIF, âm lượng, chất lượng, tự lưu phần đang chỉnh); **quét quảng cáo**.
+- **Ô ra lệnh** (Ctrl+K) và **mic** (Ctrl+M): gõ hoặc nói tiếng Việt để cắt đoạn, dời câu, đổi tên riêng, xuất video… App hiện lại điều nó hiểu rồi mới làm.
+- **Viền đen** trên / dưới chỉnh riêng bằng cách kéo trên hình; **tên video dịch tiếng Việt** hiện dưới tên gốc; **dọn file phụ** sau khi xuất.
 - **Dự án `.hdsplay`**: lưu / mở lại toàn bộ câu, vết cắt, giờ đã dời, cách đọc; tự lưu mỗi 30 giây.
 
 ### Dịch

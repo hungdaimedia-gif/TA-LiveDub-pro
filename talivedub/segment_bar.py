@@ -597,7 +597,8 @@ class SegmentBar(QFrame):
         # Cột tên dải bên trái + vùng cuộn chứa mọi dải (một vùng cuộn nên các dải luôn thẳng nhau)
         labels = QVBoxLayout()
         inner = QWidget()
-        inner.setStyleSheet("background: transparent;")
+        inner.setObjectName("tracks")         # có tên thì menu / chú thích mở từ các dải không bị trong suốt theo
+        inner.setStyleSheet("QWidget#tracks { background: transparent; }")
         tracks = QVBoxLayout(inner)
         for lay in (labels, tracks):
             lay.setContentsMargins(0, 0, 0, 0)

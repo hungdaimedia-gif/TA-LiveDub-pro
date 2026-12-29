@@ -12,14 +12,15 @@ from pathlib import Path
 
 from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QGuiApplication, QIcon, QStandardItemModel
-from PySide6.QtWidgets import (QStyledItemDelegate, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QStyledItemDelegate, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSlider,
                                QVBoxLayout, QWidget)
 
-from . import remote, remote_lm, resources, sub_style
+from . import cleanup, remote, remote_lm, resources, sub_style
 from .controller import Controller, debug_log
 from .cue_actions import CueActions
 from .cues import PENDING, SKIPPED
+from .matte_controls import MatteControls
 from .models import API_PROVIDERS, APP_NAME, COMPUTE, LANGUAGES, LOCAL_MODELS, OVERFLOW, SPEECH_ENGINES, TIERS, VERSION
 from .project_actions import ProjectActions
 from .servers import is_installed as llm_installed
@@ -185,6 +186,10 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
             Path(self.c.s.data) / "recordings",
             get_cues=lambda: (self.c.store.cues if self.c.store is not None else None),
         )
+        from .command_bar import CommandBar
+        from .edit_commands import EditCommands
+        self.edit_command_bar = CommandBar(self, EditCommands(self, self.video_editor_tab), "bỏ đoạn từ 1:30 tới 2:05, khung dọc nền mờ…")
+        self.video_editor_tab.command_slot.addWidget(self.edit_command_bar)
         self.main_tabs.addTab(self.video_editor_tab, "🎬 Cắt && Xuất video")
         self.main_splitter = QSplitter(Qt.Horizontal)
         self.main_splitter.setChildrenCollapsible(False)
@@ -199,6 +204,7 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         self.main_splitter.setStretchFactor(0, 0)
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setSizes([420, 1200])
+        self.main_tabs.currentChanged.connect(self._on_tab)
         h.addWidget(self.main_splitter, 1)
         self.setCentralWidget(root)
 
@@ -235,6 +241,9 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
             QTimer.singleShot(400, self.open_setup)
 
     # ================================================================== cột trái: cài đặt
+    def _make_preview(self):
+        self.preview = YtPreview(Path(self.s.data) / "cache" / "preview")
+
     def _build_sidebar(self) -> QWidget:
         side = QWidget()
         side.setObjectName("sidebar")
@@ -257,12 +266,11 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         title.setObjectName("largeTitle")
         lay.addWidget(eyebrow)
 
-        self.preview = YtPreview(Path(self.s.data) / "cache" / "preview")
+        threading.Thread(target=lambda d=Path(self.s.data): cleanup.remove(cleanup.broken_leftovers(d)), daemon=True).start()
         self.preview.open_requested.connect(self._open_current_yt_url)
         lay.addSpacing(10)
         lay.addWidget(self.preview)
         self.left_transport = self._transport_bar(stacked=True)     # cùng chức năng với thanh trên timeline
-        self.left_transport.hide()                                   # hiện khi đã có phụ đề
         lay.addWidget(self.left_transport)
         lay.addSpacing(4)
 
@@ -526,6 +534,15 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         wl.addStretch(1)
         wl.addWidget(clear)
         card.add_row(None, w)
+        self.export_tidy = ToggleSwitch()
+        self.export_tidy.setToolTip("Bật: ghép xong thì xoá video gốc đã tải về, chỉ giữ file thành phẩm.\n"
+                                    "Tắt: giữ lại trong data\\downloads để xuất lần sau khỏi tải lại.")
+        self.export_tidy.toggled.connect(lambda on: self._set("export_tidy", bool(on)))
+        card.add_row("Xuất xong tự xoá video gốc", self.export_tidy)
+        tidy = self.tidy_btn = QPushButton("🧹 Dọn file phụ…")
+        tidy.setToolTip("Xoá bản xem trước và file tạm. Không đụng tới video đã xuất, đã quay, đã tải, dự án hay bản dịch.")
+        tidy.clicked.connect(self._tidy_files)
+        card.add_row(None, tidy)
         lay.addWidget(card)
         lay.addStretch(1)
         return side
@@ -547,7 +564,7 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         lay.setContentsMargins(28, 20, 28, 20)
         lay.setSpacing(10)
 
-        eyebrow = QLabel("HDS PLAY ĐANG LỒNG TIẾNG")
+        eyebrow = QLabel("HDS Play")
         eyebrow.setObjectName("eyebrow")
         title = QLabel("Lồng tiếng Việt")
         title.setObjectName("largeTitle")
@@ -556,13 +573,21 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         self.video_title.setWordWrap(True)
         lay.addWidget(eyebrow)
         lay.addWidget(title)
+        self.video_title.setTextInteractionFlags(Qt.TextSelectableByMouse)      # bôi chọn để chép tên gốc
+        self.video_title_vi = QLabel()           # dòng dịch, chỉ hiện khi đã có
+        self.video_title_vi.setStyleSheet("font-size: 11pt; color: #fbbf24;")
+        self.video_title_vi.setWordWrap(True)
+        self.video_title_vi.setToolTip("Tên dịch sang tiếng Việt. Bấm đúp để sửa.")
+        self.video_title_vi.mouseDoubleClickEvent = lambda _e: self._edit_title()
+        self.video_title_vi.hide()
         lay.addWidget(self.video_title)
+        lay.addWidget(self.video_title_vi)
 
         # Phụ đề dán tay + Dịch nhanh từ link FB / TikTok / YouTube ngắn
         self.srt_box = QWidget()
         sl = QVBoxLayout(self.srt_box)
         sl.setContentsMargins(0, 0, 0, 0)
-        self.paste_back_btn = QPushButton("← Quay lại video đang làm  (Esc)")
+        self.paste_back_btn = QPushButton("← Quay lại  (Esc)")
         self.paste_back_btn.setToolTip("Đóng khung này, không thay đổi gì")
         self.paste_back_btn.clicked.connect(self._close_paste)
         self.paste_back_btn.hide()
@@ -604,7 +629,7 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         actions = FlowLayout(spacing=8)
         self.retranslate_btn = QPushButton("Dịch lại")
         self.retranslate_btn.clicked.connect(self.c.retranslate)
-        export = QPushButton("Xuất .srt tiếng Việt")
+        export = self.export_srt_btn = QPushButton("Xuất .srt tiếng Việt")
         export.clicked.connect(self._export)
         self.download_btn = QPushButton("Tải video")
         self.download_btn.setToolTip("Tải video đang xem về máy kèm phụ đề tiếng Việt.\n"
@@ -653,6 +678,11 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         for box, field in ((self.sub_style_box, "sub_style"), (self.sub_size_box, "sub_size")):
             box.setCurrentIndex(max(0, box.findData(getattr(self.s, field))))
             box.currentIndexChanged.connect(lambda _i, b=box, f=field: self._set(f, b.currentData()))
+        self._make_preview()                  # viền đen kéo được ngay trên khung xem trước
+        self.matte = MatteControls(self.preview.canvas, lambda: self.s.matte, lambda m: self._set("matte", m), self)
+        self.matte.box.setToolTip("Viền đen trên dưới kiểu phim điện ảnh, có trong video xuất ra và lúc quay màn hình.\n"
+                                  "Phụ đề tự nằm trong viền nếu viền đủ cao. Xem thử ngay ở khung video bên trái.")
+        self.matte.show()
         paste = self.paste_btn = QPushButton("+ Link / phụ đề khác")
         paste.setToolTip("Làm video khác: dán link Facebook / TikTok / YouTube ngắn, mở file .srt / .vtt, hoặc dán phụ đề.\n"
                          "Lồng tiếng từ Chrome thì không cần nút này.")
@@ -692,11 +722,18 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         actions.addWidget(_make_group(self.screen_region_btn, self.screen_rec_btn, self.screen_stop_btn, self.screen_folder_btn))
         actions.addWidget(_make_group(self.rec_fmt, self.rec_btn, self.export_m4a_btn))
         actions.addWidget(_make_group(self.save_proj_btn, self.open_proj_btn, self.recent_proj_btn))
-        actions.addWidget(_make_group(self.dub_export_btn, self.sub_style_box, self.sub_size_box))
+        actions.addWidget(_make_group(self.dub_export_btn))
+        actions.addWidget(_make_group(self.sub_style_box, self.sub_size_box, self.matte.box))
+        self.matte.group = _make_group(self.matte.tune)
+        self.matte.group.setVisible(bool(self.s.matte))
+        actions.addWidget(self.matte.group)
         actions.addWidget(paste)
         ll.addLayout(actions)
 
         ll.addWidget(self._transport_bar(stacked=False))
+        from .command_bar import CommandBar
+        self.command_bar = CommandBar(self)
+        ll.addWidget(self.command_bar)
 
         from .editor_tracks import LayerTracks
         from .segment_bar import SegmentBar
@@ -772,6 +809,10 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         ll.addLayout(find_row)
         self._sc_esc = QShortcut(QKeySequence(Qt.Key_Escape), self)
         self._sc_esc.activated.connect(self._close_paste)
+        self._sc_command = QShortcut(QKeySequence("Ctrl+K"), self)
+        self._sc_command.activated.connect(self._focus_command)
+        self._sc_mic = QShortcut(QKeySequence("Ctrl+M"), self)
+        self._sc_mic.activated.connect(lambda: self._active_command_bar().commands.ready() and self._active_command_bar().toggle_mic())
         self._sc_find = QShortcut(QKeySequence("Ctrl+F"), self)
         self._sc_find.activated.connect(self._focus_search)
         self.cue_list = QListWidget()
@@ -786,9 +827,16 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         self.cue_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.cue_list.customContextMenuRequested.connect(self._cue_context_menu)
         self.cue_list.setMinimumHeight(110)
+        self.empty_hint = QLabel("Chưa có video.\n\nMở video trong Chrome rồi bấm nút Lồng tiếng trên video,\n"
+                                 "hoặc bấm “+ Link / phụ đề khác” ở trên để dán link, mở file phụ đề.")
+        self.empty_hint.setAlignment(Qt.AlignCenter)
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.setStyleSheet("color: #94a3b8;")
+        hint_box = QVBoxLayout(self.cue_list.viewport())
+        hint_box.addWidget(self.empty_hint)
         ll.addWidget(self.cue_list, 1)
         lay.addWidget(self.loaded_box, 1)
-        self.loaded_box.hide()
+        self.srt_box.hide()              # giao diện dựng hiện sẵn; khung dán link / phụ đề chỉ mở khi bấm nút
         # Cửa sổ thấp mà nút đã xuống nhiều dòng: cuộn dọc thay vì các hàng đè lên nhau
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -798,6 +846,20 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
 
     def _in_editor_tab(self) -> bool:
         return self.main_tabs.currentWidget() is self.video_editor_tab
+
+    def _on_tab(self, _i):
+        """Tab Cắt & Xuất có khung xem trước riêng: cất cột trái để khỏi có hai khung video, hai nút phát."""
+        editing = self._in_editor_tab()
+        if editing and self.c.clock.playing and not self._recording_screen():
+            self.c.toggle_play()              # nút phát của bên lồng tiếng không còn trên màn hình
+        self.sidebar_widget.setVisible(not editing)
+
+    def _recording_screen(self) -> bool:
+        rec = getattr(self, "_screen_recorder", None)
+        return rec is not None and rec.is_recording
+
+    def _active_command_bar(self):
+        return self.edit_command_bar if self._in_editor_tab() else self.command_bar
 
     def _active_bar(self):
         """Timeline của tab đang mở. Phím tắt chỉ khai báo một lần ở cửa sổ chính: khai báo ở cả hai tab thì Qt coi là
@@ -809,6 +871,11 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
 
     def _active_toggle_play(self):
         (self.video_editor_tab if self._in_editor_tab() else self.c).toggle_play()
+
+    def _focus_command(self):
+        bar = self._active_command_bar()
+        bar.edit.setFocus()
+        bar.edit.selectAll()
 
     def _focus_search(self):
         self.main_tabs.setCurrentIndex(0)
@@ -823,6 +890,7 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         self.duck.set_value(s.duck_volume)
         self.duck_always.setChecked(s.duck_always)
         self.en_native.setChecked(s.en_native)
+        self.export_tidy.setChecked(s.export_tidy)
         self.speed.set_value(s.speed)
         self.compute.set_value(s.compute)
         self.remote_host.setText(s.remote_host)
@@ -1339,6 +1407,24 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         self.data_label.setText(text)
         self.cache_label.setText(f"Cache: {fmt_bytes(dir_bytes(cache_dir() / 'translations'))}")
 
+    def _tidy_files(self):
+        busy = getattr(self, "_dub_exporter", None)
+        if busy is not None and busy.is_running:
+            self.c.status = "Đang xuất video, chờ xong rồi dọn nhé."
+            return
+        data = Path(self.s.data)
+        junk = cleanup.broken_leftovers(data)
+        shown = cleanup.previews(data, keep=self.preview.current_file())
+        size = cleanup.total(junk) + cleanup.total(shown)
+        if not junk and not shown:
+            self.c.status = "Không có file phụ nào cần dọn."
+            return
+        if ask(self, "Dọn file phụ",
+               f"Xoá {fmt_bytes(size)}: {len(shown)} bản xem trước và {len(junk)} file tạm / file quay hỏng.\n\n"
+               "Video đã xuất, đã quay, đã tải, dự án và bản dịch được giữ nguyên. Bản xem trước sẽ tự tải lại khi cần.",
+               "Dọn", "Huỷ"):
+            self.c.status = f"Đã dọn, lấy lại {fmt_bytes(cleanup.remove(junk + shown))}."
+
     def _clear_cache(self):
         d = cache_dir() / "translations"
         if not ask(self, "Xoá cache bản dịch",
@@ -1406,7 +1492,7 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         self._pasting = True
         self.loaded_box.hide()
         self.srt_box.show()
-        self.paste_back_btn.setVisible(bool(self.c.cues))
+        self.paste_back_btn.show()
         self.srt_text.setFocus()
 
     def _close_paste(self):
@@ -1414,7 +1500,10 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         if self._say_edit is not None:      # Esc khi đang sửa cách đọc: bỏ, không lưu
             self._finish_say_edit(save=False)
             return
-        if self._pasting and self.c.cues:
+        if self.command_bar.open and not self._pasting:
+            self.command_bar.dismiss()
+            return
+        if self._pasting:
             self._pasting = False
             self.srt_box.hide()
             self.loaded_box.show()
@@ -1756,12 +1845,29 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
     def _on_status(self, text: str):
         self.status_label.setText(text)
 
+    def _show_title(self):
+        c = self.c
+        if self.video_title.text() != c.title:      # đặt lại chữ giống hệt sẽ làm mất phần đang bôi chọn
+            self.video_title.setText(c.title)
+        self.video_title_vi.setText(c.title_vi)
+        self.video_title_vi.setVisible(bool(c.title_vi))
+
+    def _edit_title(self):
+        c = self.c
+        store = c.store
+        if store is None:
+            return
+        text, ok = QInputDialog.getText(self, "Tên video tiếng Việt", f"Tên gốc: {c.title}\n\nTên tiếng Việt (để trống = bỏ dòng này):",
+                                        QLineEdit.Normal, c.title_vi)
+        if ok and c.store is store:
+            c.set_title_vi(text)
+
     def _on_changed(self):
         if self.c.source == "chrome" and self._pasting:   # Chrome bắt đầu lồng tiếng → về danh sách câu
             self._pasting = False
             self._cues_dirty = True
         self._refresh_ext()
-        self.video_title.setText(self.c.title)
+        self._show_title()
         self.download_btn.setText("Huỷ tải" if self.c.downloading else "Tải video")
         self.download_btn.setEnabled(self.c.downloading or self.c.can_download)
         if self.c.piper and (self.engine.count() == 0):
@@ -1812,9 +1918,13 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
                     it.setText(t)
         if self._filter_active:
             self._apply_cue_filter()
-        show_list = bool(cues) and not self._pasting
+        show_list = not self._pasting
+        for w in (self.seg_bar, self.command_bar, self.retranslate_btn, self.export_srt_btn, self.dub_export_btn, self.export_m4a_btn,
+                  self.save_proj_btn, self.clean_junk_btn, self.scan_ad_btn, *self.transports):
+            w.setEnabled(bool(cues))
+        self.empty_hint.setVisible(not cues)
         self.srt_box.setVisible(not show_list)
-        self.paste_back_btn.setVisible(bool(cues) and self._pasting)
+        self.paste_back_btn.setVisible(self._pasting)
         self.loaded_box.setVisible(show_list)
         self.left_transport.setVisible(show_list)
 
@@ -1931,13 +2041,15 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         sub = self._current_subtitle(now)
         style, scale = self._sub_look()
         if rb is not None and rb._sub_geom is not None:
-            look = (*sub, style, scale)
+            look = (*sub, style, scale, self.s.matte)
             if look != getattr(self, "_last_rec_sub", None):
                 self._last_rec_sub = look
                 # Chọn "bật / tắt được" thì chỉ video xuất ra không vẽ chữ; lúc quay vẫn cần chữ (tắt bằng nút CC)
                 rb.sub_style, rb.sub_scale = "capcut" if style == sub_style.SOFT else style, scale
+                rb.matte = self.s.matte
                 rb.set_subtitle(*sub)
-        self.preview.canvas.set_subtitle("" if style == sub_style.SOFT else sub[0], sub[1], style, scale)
+                rb.place_matte()
+        self.preview.canvas.set_subtitle("" if style == sub_style.SOFT else sub[0], sub[1], style, scale, self.s.matte)
         tp = getattr(self, "track_panel", None)
         if tp is not None:
             geom = rb._sub_geom if (rb is not None and rb._sub_geom is not None) else None
@@ -1968,7 +2080,7 @@ class MainWindow(CueActions, ProjectActions, QMainWindow):
         self._timer.stop()
         self._autosave_timer.stop()
         for step in (self._autosave_project, self.preview.shutdown, self.video_editor_tab.shutdown,
-                     self._finish_recordings, self.track_panel.close_stage, self.c.shutdown):
+                     self._finish_recordings, self.command_bar.close_all, self.edit_command_bar.close_all, self.track_panel.close_stage, self.c.shutdown):
             try:
                 step()
             except Exception as ex:   # noqa: BLE001

@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
@@ -29,7 +29,7 @@ from . import sub_style
 from .downloader import NO_WINDOW, _friendly, ytdlp_dir
 from .textutil import time_short
 
-CACHE_LIMIT = 1_500_000_000      # tổng dung lượng bản xem trước giữ lại; quá thì xoá bản lâu không xem
+CACHE_LIMIT = 500_000_000      # tổng dung lượng bản xem trước giữ lại; quá thì xoá bản lâu không xem
 MIN_BYTES = 50_000
 STALL_SECONDS = 90               # yt-dlp im lặng quá chừng này → coi như treo
 _YT_ID = re.compile(r"^[\w-]{11}$")
@@ -210,6 +210,8 @@ class PreviewFetcher(QObject):
 class VideoCanvas(QWidget):
     """Vẽ khung hình mới nhất, tỉ lệ 16:9. Chưa có hình thì hiện chữ và thanh tiến độ."""
 
+    matte_dragged = Signal(str)        # người dùng kéo mép viền đen trên hình
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.sink = QVideoSink(self)
@@ -219,8 +221,11 @@ class VideoCanvas(QWidget):
         self._message = "Chờ video…"
         self._percent = -1.0
         self.frames = 0
-        self._sub = ("", 0.0, "", 1.0)
+        self._sub = ("", 0.0, "", 1.0, "")
         self._sub_lines: tuple = ()
+        self._grip: str | None = None        # mép viền đang kéo: "top" | "bottom"
+        self._over = False
+        self.setMouseTracking(True)
         sub_style.ensure_font()
         self.setMinimumHeight(180)
 
@@ -241,9 +246,77 @@ class VideoCanvas(QWidget):
             self._sub_lines = self._lines()
         self.update()
 
-    def set_subtitle(self, text: str, progress: float, style: str, scale: float):
+    # ------------------------------------------------------------------ kéo viền đen ngay trên hình
+    GRAB = 9          # bấm cách mép viền chừng này px vẫn nắm được
+
+    def _edges(self) -> dict[str, float] | None:
+        """Toạ độ y (trong khung) của mép viền trên / dưới; None nếu chưa có hình."""
+        size = self._picture_size()
+        if not size.isValid() or size.height() < 40:
+            return None
+        y0 = (self.height() - size.height()) / 2
+        top, bottom = sub_style.matte_bars(size.width(), size.height(), self._sub[4])
+        return {"top": y0 + top, "bottom": y0 + size.height() - bottom}
+
+    def _grip_at(self, y: float) -> str | None:
+        near = {k: abs(v - y) for k, v in (self._edges() or {}).items()}
+        best = min(near, key=near.get, default=None)
+        return best if best is not None and near[best] <= self.GRAB else None
+
+    def _paint_grips(self, p: QPainter, w: float, h: float):
+        top, bottom = sub_style.matte_bars(w, h, self._sub[4])
+        for name, y, n in (("top", top, top), ("bottom", h - bottom, bottom)):
+            on = self._grip == name
+            p.setPen(QPen(QColor("#f0a24a" if on else "#94a3b8"), 1, Qt.DashLine))
+            p.drawLine(QPointF(0, y), QPointF(w, y))
+            mid = max(5.0, min(h - 5.0, y))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#f0a24a" if on else "#e2e8f0"))
+            p.drawRoundedRect(QRectF(w / 2 - 22, mid - 4, 44, 8), 4, 4)
+            if on:
+                p.setPen(QColor("#ffffff"))
+                p.drawText(QRectF(w / 2 + 28, mid - 9, 60, 18), Qt.AlignVCenter | Qt.AlignLeft, f"{n * 100 / h:.0f}%")
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._grip = self._grip_at(e.position().y())
+            self.update()
+
+    def mouseMoveEvent(self, e):
+        y = e.position().y()
+        if self._grip is None:
+            self.setCursor(Qt.SizeVerCursor if self._grip_at(y) else Qt.ArrowCursor)
+            return
+        size = self._picture_size()
+        if not size.isValid():
+            return
+        h, y0 = size.height(), (self.height() - size.height()) / 2
+        top, bottom = (n / h for n in sub_style.matte_bars(size.width(), h, self._sub[4]))
+        part = (y - y0) / h if self._grip == "top" else (y0 + h - y) / h
+        part = 0.0 if part < 0.012 else part                 # sát mép thì coi như bỏ viền
+        matte = sub_style.custom_matte(part, bottom) if self._grip == "top" else sub_style.custom_matte(top, part)
+        if matte != self._sub[4]:
+            self._sub = (*self._sub[:4], matte)
+            self.update()
+            self.matte_dragged.emit(matte)
+
+    def mouseReleaseEvent(self, _e):
+        self._grip = None
+        self.update()
+
+    def enterEvent(self, e):
+        self._over = True
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._over = False
+        self.update()
+        super().leaveEvent(e)
+
+    def set_subtitle(self, text: str, progress: float, style: str, scale: float, matte: str = ""):
         """Phụ đề vẽ thử lên khung xem trước, đúng kiểu sẽ có trong video xuất ra."""
-        sub = (text, progress, style, scale)
+        sub = (text, progress, style, scale, self._sub[4] if self._grip else matte)
         if sub == self._sub:
             return
         restyled = sub[2:] != self._sub[2:]
@@ -254,7 +327,7 @@ class VideoCanvas(QWidget):
             self.update()
 
     def _lines(self) -> tuple:
-        text, progress, _style, scale = self._sub
+        text, progress, _style, scale, _matte = self._sub
         size = self._picture_size()
         return sub_style.chunk_at(text, progress, size.width(), size.height(), scale) if text and size.isValid() else ()
 
@@ -284,9 +357,12 @@ class VideoCanvas(QWidget):
                 size = self._image.size().scaled(self.size(), Qt.KeepAspectRatio)
                 at = QPointF((self.width() - size.width()) / 2, (self.height() - size.height()) / 2)
                 p.drawImage(QRectF(at.x(), at.y(), size.width(), size.height()), self._image)
+                p.translate(at)
+                sub_style.paint_matte(p, size.width(), size.height(), self._sub[4])
                 if self._sub_lines:
-                    p.translate(at)
-                    sub_style.paint(p, self._sub_lines, size.width(), size.height(), self._sub[2], self._sub[3])
+                    sub_style.paint(p, self._sub_lines, size.width(), size.height(), *self._sub[2:])
+                if self._over or self._grip:
+                    self._paint_grips(p, size.width(), size.height())
                 return
         r = self.rect().adjusted(16, 8, -16, -8)
         p.setPen(QColor("#94a3b8"))
@@ -413,6 +489,10 @@ class YtPreview(QFrame):
             self._start_at = time.monotonic() + self.SWITCH_DELAY
             self.canvas.show_message("Chuẩn bị tải bản xem trước…")
             self._set_label("⏳ Chuẩn bị…", "#38bdf8")
+
+    def current_file(self) -> Path | None:
+        """File đang mở trong khung (đừng xoá)."""
+        return self._path
 
     def cached_file(self, vid: str) -> Path | None:
         """Bản xem trước đã tải xong của video này (nếu có)."""

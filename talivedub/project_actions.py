@@ -45,6 +45,8 @@ class ProjectActions:
         overlays, texts = self.track_panel.get_state()
         return {
             "title": c.title,
+            "title_vi": c.title_vi,
+            "title_fixed": bool(c.store and c.store.title_fixed),
             "source": c.source,
             "store_id": c.store.video_id if c.store else "",
             "video_id": c.chrome_video_id,
@@ -149,7 +151,9 @@ class ProjectActions:
                            data.get("page_url") or "", data.get("video_language"))
             if c.store is not None:        # dự án có thể dài hơn câu cuối (đã dời câu cuối về trước)
                 c.store.length = max(c.store.length, float(data.get("duration") or 0.0))
+                c.store.title_vi, c.store.title_fixed = str(data.get("title_vi") or ""), bool(data.get("title_fixed"))
                 c.cues_changed.emit()
+                c.changed.emit()
             self._pasting = False
             self.seg_bar.set_segments(data.get("segments") or [])   # sau load_project: video mới thì timeline đã bị xoá
             self.track_panel.load_state(data.get("overlays"), data.get("texts"))

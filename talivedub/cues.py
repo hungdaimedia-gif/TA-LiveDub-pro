@@ -44,6 +44,8 @@ class CueStore:
     def __init__(self, video_id: str, title: str, cues: list[Cue]):
         self.video_id = video_id
         self.title = title
+        self.title_vi = ""         # tên video tiếng Việt (dòng phụ dưới tên gốc, chỉ để hiện)
+        self.title_fixed = False   # người dùng tự sửa: "Dịch lại" không đụng tới
         self.cues = list(cues)
         self.length = 0.0          # giây cuối xa nhất từng thấy: dời câu cuối về trước không làm timeline co lại
         self.resort()
@@ -125,7 +127,8 @@ class CueStore:
         path = self.cache_path(cache_dir, self.video_id, model)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"videoId": self.video_id, "model": model, "items": items}, ensure_ascii=False), "utf-8")
+        tmp.write_text(json.dumps({"videoId": self.video_id, "model": model, "titleVi": self.title_vi, "titleFixed": self.title_fixed,
+                                   "items": items}, ensure_ascii=False), "utf-8")
         tmp.replace(path)
         self.write_srt(cache_dir)
 
@@ -147,6 +150,7 @@ class CueStore:
             data = json.loads(self.cache_path(cache_dir, self.video_id, model).read_text("utf-8"))
         except (OSError, ValueError):
             return 0
+        self.title_vi, self.title_fixed = str(data.get("titleVi") or ""), bool(data.get("titleFixed"))
         saved = data.get("items", [])
         m = {self._key(it["start"], it["source"]): it for it in saved if not it.get("added")}
         n = 0

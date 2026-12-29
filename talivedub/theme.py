@@ -5,7 +5,7 @@ Luôn dùng nền tối (không theo chế độ sáng của Windows) để gi�
 import sys
 from dataclasses import dataclass
 
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont, QPalette
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,7 @@ def app_font() -> QFont:
     return f
 
 
-def stylesheet(p: Palette, chevron: str = "") -> str:
+def stylesheet(p: Palette, chevron: str = "", check: str = "") -> str:
     return f"""
 * {{ color: {p.text}; outline: none; }}
 QMainWindow, QDialog, QWidget#page {{
@@ -129,14 +129,39 @@ QListWidget::item:selected {{ background: rgba(240,162,74,0.16); color: {p.text}
 QScrollBar:vertical {{ background: transparent; width: 8px; margin: 4px 1px; }}
 QScrollBar::handle:vertical {{ background: {p.tertiary}; border-radius: 3px; min-height: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background: none; height: 0; }}
-QToolTip {{ background: {p.card}; color: {p.text}; border: 1px solid {p.sep}; border-radius: 6px; padding: 4px 8px; }}
+QToolTip {{ background: #23262E; color: {p.text}; border: 1px solid #434956; padding: 5px 8px; }}
+QMenu {{ background: #1C1F26; color: {p.text}; border: 1px solid #434956; padding: 5px; }}
+QMenu::item {{ background: transparent; color: {p.text}; padding: 7px 26px 7px 14px; border-radius: 6px; }}
+QMenu::item:selected {{ background: {p.accent}; color: #1A1206; }}
+QMenu::item:disabled {{ background: transparent; color: #8A8F9A; }}
+QMenu::separator {{ height: 1px; background: #353A45; margin: 5px 8px; }}
+QListView::indicator, QCheckBox::indicator {{
+    width: 15px; height: 15px; border: 1px solid #7D828C; border-radius: 4px; background: #23262E;
+}}
+QListView::indicator:checked, QCheckBox::indicator:checked {{ background: {p.accent}; border-color: {p.accent}; image: url("{check}"); }}
 QMessageBox {{ background: {p.bg}; }}
 """
 
 
+def dark_palette(p: Palette) -> QPalette:
+    """Màu gốc cho mọi thứ không được nhắc trong stylesheet. Thiếu cái này thì menu, hộp thoại của Qt lấy nền trắng của
+    Windows trong khi chữ vẫn màu sáng: chữ trắng trên nền trắng."""
+    q = QPalette()
+    for role, color in ((QPalette.Window, "#141518"), (QPalette.Base, "#1C1F26"), (QPalette.AlternateBase, "#23262E"),
+                        (QPalette.Button, "#23262E"), (QPalette.ToolTipBase, "#23262E"), (QPalette.WindowText, p.text),
+                        (QPalette.Text, p.text), (QPalette.ButtonText, p.text), (QPalette.ToolTipText, p.text),
+                        (QPalette.PlaceholderText, "#8A8F9A"), (QPalette.Highlight, p.accent), (QPalette.HighlightedText, "#1A1206"),
+                        (QPalette.Link, p.accent)):
+        q.setColor(role, QColor(color))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        q.setColor(QPalette.Disabled, role, QColor("#8A8F9A"))
+    return q
+
+
 def apply(app) -> Palette:
     p = current()
+    app.setPalette(dark_palette(p))
     app.setFont(app_font())
     from . import resources
-    app.setStyleSheet(stylesheet(p, resources.path("chevron.svg").as_posix()))
+    app.setStyleSheet(stylesheet(p, resources.path("chevron.svg").as_posix(), resources.path("check.svg").as_posix()))
     return p

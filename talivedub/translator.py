@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 from .models import LANGUAGES
-from .guide import CHINESE_NAME_RULES, PINYIN_RULE, is_chinese, copies_example, reads_like_hv
+from .guide import CHINESE_NAME_RULES, PINYIN_RULE, is_chinese, copies_example, reads_like_hv, han_viet
 from .textutil import SKIP_TOKEN, is_skip, is_sound_tag, looks_hallucinated
 
 
@@ -333,6 +333,36 @@ def looks_shifted(lines, items, context) -> bool:
             return True
         seen[n] = text
     return False
+
+
+_VI_LETTERS = re.compile(r"[ăâđêôơưàảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíịòỏõóọồổỗốộờởỡớợùủũúụừửữứựỳỷỹýỵ]", re.I)
+
+
+def needs_vi_title(title: str) -> bool:
+    """Tên video có chữ và chưa phải tiếng Việt."""
+    return any(ch.isalpha() for ch in title or "") and not _VI_LETTERS.search(title)
+
+
+def translate_title(translator, title: str, cancel=None, glossary=None) -> str:
+    """Tên video → tiếng Việt. Không được thì trả về rỗng (cứ hiện tên gốc)."""
+    text = " ".join(title.split())[:300]
+    terms = glossary.match([text]) if glossary is not None else []
+    hints = ""
+    if is_chinese(text) and (hv := han_viet(text)):
+        hints += (f"\n\nHán-Việt reading (use it only to spell people, place and martial-art names; translate everything "
+                  f"else by meaning): {hv}")
+    if terms:
+        hints += "\n\nRequired terms:\n" + "\n".join(f"{a} = {b}" for a, b in terms)
+    raw = translator.complete(
+        "You translate video titles into natural, concise Vietnamese, the way a Vietnamese YouTube channel would write them. "
+        "Keep product and tool names (AI, Blender, iPhone) in English. Chinese personal names use Hán-Việt. "
+        "Drop hashtags. Reply with the Vietnamese title only: one line, no quotes, no notes.",
+        text + hints, 120, 30, cancel)
+    line = next((x for x in (raw or "").splitlines() if x.strip()), "")
+    line = re.sub(r"^(tiêu đề|title)\s*:\s*", "", line.strip().strip("*").strip(), flags=re.I).strip(" \"“”'「」《》")
+    if not line or len(line) > 200 or is_chinese(line) or line.lower() == title.strip().lower():
+        return ""
+    return line
 
 
 class BatchTranslator:

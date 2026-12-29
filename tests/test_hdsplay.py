@@ -2,7 +2,9 @@
 
 Dùng thư mục tạm cho cài đặt và dữ liệu, không đụng dữ liệu thật. Cần ffmpeg trong PATH.
 """
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +12,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 TMP = Path(tempfile.mkdtemp(prefix="hdsplay-test-"))
@@ -35,6 +38,7 @@ from talivedub.video_editor_tab import Jobs, VideoEditorTab, detect_silence_rang
 
 theme.apply(app)
 Controller.warm_up_translator = lambda self: None
+REAL_TRANSLATE_LOOP = Controller._translate_loop
 Controller._translate_loop = lambda self, gen, cancel: None
 Settings.secret = staticmethod(lambda name: "")
 os.startfile = lambda *a: None
@@ -329,6 +333,21 @@ class MainWindowTest(unittest.TestCase):
         self.assertEqual((ed.seg_bar.strip.mode, w.seg_bar.strip.mode), ("C", "V"))
         w._sc_move.activated.emit()
 
+    def test_editor_tab_hides_sidebar(self):
+        w = self.w
+        w.main_tabs.setCurrentIndex(1)
+        self.addCleanup(w.main_tabs.setCurrentIndex, 0)
+        pump(0.1)
+        self.assertFalse(w.sidebar_widget.isVisible())
+        self.assertIs(w._active_command_bar(), w.edit_command_bar)
+        w._focus_command()
+        self.assertEqual(w.main_tabs.currentIndex(), 1)
+        w.edit_command_bar._send("xuất video này")
+        self.assertIn("Mở một video", w.edit_command_bar.label.text())
+        w.main_tabs.setCurrentIndex(0)
+        pump(0.1)
+        self.assertTrue(w.sidebar_widget.isVisible())
+
     def test_rewind_resent_until_page_obeys(self):
         c, sent = self.w.c, []
         c.source, c.chrome_video_id = "chrome", "xhs_x"
@@ -494,6 +513,15 @@ class MainWindowTest(unittest.TestCase):
         g = rb._sub_win.geometry()
         self.assertTrue(100 < g.left() and g.right() < 740 and 400 < g.top() and g.bottom() < 462, g)
         pump(0.1)
+        rb.matte = "vua"
+        rb.place_matte()
+        rb.set_subtitle(text, at)
+        a, b = (x.geometry() for x in rb._matte_wins)
+        self.assertEqual((a.top(), b.bottom(), a.width()), (100, 459, 640))
+        self.assertTrue(b.contains(rb._sub_win.geometry().center()), "phụ đề nằm trong viền dưới")
+        rb.matte = ""
+        rb.place_matte()
+        self.assertFalse(any(x.isVisible() for x in rb._matte_wins))
         rb.set_subtitle("")
         self.assertFalse(rb._sub_win.isVisible())
         rb.hide()
@@ -535,6 +563,277 @@ class MainWindowTest(unittest.TestCase):
         self.assertEqual(len(played), 1)
         self.assertEqual(PRON.normalize_native("James Bond"), "dêm bon")
         PRON.set_reading("James Bond", "")
+
+    def test_vietnamese_title(self):
+        from talivedub.cues import CueStore, Cue
+        from talivedub.settings import cache_dir
+        from talivedub.translator import needs_vi_title, translate_title
+        from types import SimpleNamespace
+        for t, want in (("如何用AI+blender做视频？", True), ("How to edit", True), ("Cách làm video", False), ("123", False)):
+            self.assertEqual(needs_vi_title(t), want, t)
+        say = lambda out: SimpleNamespace(complete=lambda *a, **k: out)   # noqa: E731
+        self.assertEqual(translate_title(say('Tiêu đề: "Làm video bằng AI + Blender"\n\nGhi chú…'), "x"), "Làm video bằng AI + Blender")
+        for bad in ("", "如何用AI做视频", "How to edit"):
+            self.assertEqual(translate_title(say(bad), "How to edit"), "", "dịch hỏng thì giữ tên gốc")
+
+        w, c = self.w, self.w.c
+        c._cancel_translation()
+        st, st.title, c.title = c.store, "如何用AI做视频", "如何用AI做视频"
+        for q in c.cues:
+            q.translation, q.state = "a", TRANSLATED
+        with mock.patch.object(c, "_make_translator", lambda _c: say("Cách làm video bằng AI")), \
+                mock.patch.object(Controller, "_translate_loop", REAL_TRANSLATE_LOOP):
+            c.start_translation()
+            self.assertTrue(pump(5, lambda: c.title_vi))
+        pump(0.1)
+        self.assertEqual((w.video_title.text(), w.video_title_vi.text()), ("如何用AI做视频", "Cách làm video bằng AI"))
+        self.assertTrue(w.video_title_vi.isVisible())
+        self.assertEqual(c.title, "如何用AI做视频", "tên gốc giữ nguyên")
+        with mock.patch("talivedub.ui_main.QInputDialog.getText", return_value=("Tên tôi đặt", True)):
+            w._edit_title()
+        self.assertEqual((w.video_title.text(), w.video_title_vi.text()), ("如何用AI做视频", "Tên tôi đặt"))
+        again = CueStore(st.video_id, st.title, [Cue(q.id, q.start, q.end, q.source) for q in c.cues])
+        again.load_cache(cache_dir(), c.s.cache_model_key)
+        self.assertEqual(again.title_vi, "Tên tôi đặt")
+        c.retranslate()
+        c._cancel_translation()
+        self.assertEqual(c.title_vi, "Tên tôi đặt", "Dịch lại không đổi tên tự đặt")
+
+    def _command(self, reply, text="lệnh"):
+        """Gửi một lệnh, model giả trả về `reply`."""
+        from types import SimpleNamespace
+        w = self.w
+        said = reply if callable(reply) else lambda *_a: json.dumps(reply)
+        with mock.patch.object(w.c, "_make_translator", lambda _c: SimpleNamespace(complete=lambda *a, **k: said(*a))):
+            w.command_bar.edit.setText(text)
+            w.command_bar._enter()
+            self.assertTrue(pump(8, lambda: "⏳" not in w.command_bar.label.text()))
+        return w.command_bar.label.text()
+
+    def test_command_bar(self):
+        w, c, cs, _X = self._speech_track()
+        bar = w.command_bar
+        self.addCleanup(bar._clear)
+        for q in c.cues[:3]:
+            q.translation = "Gặp Thiên Phong ở đây"
+        c.cues[1].say = "gặp thiên phong ở đây"
+        told = self._command({"do": "replace", "find": "thiên phong", "to": "Nhất Tuyến Thiên"})
+        self.assertIn("trong 3 câu", told)
+        self.assertEqual(c.cues[0].translation, "Gặp Thiên Phong ở đây", "chưa duyệt thì chưa đổi gì")
+        bar._enter()                                              # Enter lần hai = Làm
+        self.assertEqual([q.translation for q in c.cues[:3]], ["Gặp Nhất Tuyến Thiên ở đây"] * 3)
+        self.assertEqual(c.cues[1].say, "")
+        w._sc_undo.activated.emit()
+        self.assertEqual((c.cues[2].translation, c.cues[1].say), ("Gặp Thiên Phong ở đây", "gặp thiên phong ở đây"))
+
+        before = [q.start for q in c.cues]
+        self.assertIn("50 câu từ 1:40,0 trễ 0,5 giây", self._command({"do": "shift", "from": "phút 1 giây 40", "by": 0.5}))
+        bar._apply()
+        self.assertEqual([q.start - s for q, s in zip(c.cues, before)], [0] * 10 + [0.5] * 50)
+        w._sc_undo.activated.emit()
+        self.assertEqual([q.start for q in c.cues], before)
+        self.assertIn("không dời sớm hơn", self._command({"do": "shift", "from": "all", "by": -1}))
+        self.assertIn("Chưa chọn câu", self._command({"do": "shift", "from": "selected", "by": 1}))
+
+        self._command({"do": "cut", "start": "1:30", "end": "2:05"})
+        bar.dismiss()
+        self.assertEqual(len(w.seg_bar.segments), 1, "bấm Bỏ thì không làm")
+        self._command({"do": "cut", "start": "1:30", "end": "2:05"})
+        bar.ok_btn.click()
+        red = [(s * c.duration, e * c.duration) for s, e, k in w.seg_bar.segments if not k]
+        self.assertAlmostEqual(red[0][0], 90, places=2)
+        self.assertAlmostEqual(red[0][1], 125, places=2)
+        w._sc_undo.activated.emit()
+
+        c.cues[20].translation = "Đây là nhà máy chip"
+        self.assertIn("câu #21", self._command({"do": "find", "text": "nha may"}))
+        self.assertIs(cs.current(), c.cues[20])
+        self.assertAlmostEqual(c.clock.time(), 200, delta=0.5)
+        self._command({"do": "matte", "size": "medium"})
+        bar._apply()
+        self.assertEqual(c.s.matte, "vua")
+        w.matte.box.setCurrentIndex(0)
+        self._command({"do": "volume", "what": "original", "percent": 10})
+        bar._apply()
+        self.assertAlmostEqual(c.s.duck_volume, 0.1)
+        for bad in ({"do": "unknown"}, {"do": "shift", "from": None, "by": 0.5}, {"do": "plan"}, {"do": "_live"}, {"do": "cut", "start": "abc", "end": 5}, {}, {"do": "sub", "style": "xyz"}):
+            self.assertTrue(self._command(bad).startswith("⚠"), bad)
+        self.assertIsNone(bar.plan)
+
+    def test_command_presses_app_buttons(self):
+        w, c, _cs, _X = self._speech_track()
+        self.addCleanup(w.command_bar._clear)
+        from talivedub.commands import Commands
+        for name, (text, attr) in Commands._BUTTONS.items():
+            b = getattr(w, attr)
+            was = b.isEnabled()
+            b.setEnabled(True)
+            with mock.patch.object(b, "click") as click:
+                self.assertIn(text, self._command({"do": "button", "name": name}))
+                click.assert_not_called()                          # phải duyệt trước
+                w.command_bar._apply()
+                click.assert_called_once()
+            b.setEnabled(was)
+        with mock.patch.object(w, "_toggle_dub_export") as export:
+            self._command({"do": "export"})
+            w.command_bar._apply()
+        export.assert_called_once()
+        self.assertTrue(self._command({"do": "button", "name": "xyz"}).startswith("⚠"))
+
+    def test_matte_top_bottom_separately(self):
+        from PySide6.QtCore import QSize
+        w, c, _cs, _X = self._speech_track()
+        cv = w.preview.canvas
+        self.addCleanup(w.command_bar._clear)
+        self.addCleanup(w.matte.set, "")
+        w.matte.set("")
+        size = QSize(cv.width(), cv.height())
+        with mock.patch.object(cv, "_picture_size", lambda: size):
+            def drag(y1, y2):
+                def ev(kind, y):
+                    pos = QPointF(cv.width() / 2, y)
+                    return QMouseEvent(kind, pos, cv.mapToGlobal(pos), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+                cv.mousePressEvent(ev(QEvent.MouseButtonPress, y1))
+                cv.mouseMoveEvent(ev(QEvent.MouseMove, y2))
+                pump(0.3)                              # đồng hồ giao diện chạy giữa chừng không được giật viền về chỗ cũ
+                cv.mouseReleaseEvent(ev(QEvent.MouseButtonRelease, y2))
+                pump(0.3)
+            h = cv.height()
+            drag(h - 2, h * 0.8)                        # chỉ viền dưới
+            top, bottom = w.matte.parts()
+            self.assertEqual(top, 0)
+            self.assertAlmostEqual(bottom, 0.2, delta=0.02)
+            self.assertEqual([s.value() for s in w.matte.sliders], [0, round(bottom * 100)])
+            self.assertEqual(w.matte.box.currentData(), "t:")
+            self.assertTrue(w.matte.group.isVisible())
+            drag(2, h * 0.1)                            # thêm viền trên, viền dưới giữ nguyên
+            self.assertAlmostEqual(w.matte.parts()[0], 0.1, delta=0.02)
+            self.assertAlmostEqual(w.matte.parts()[1], bottom, delta=0.02)
+            drag(h * 0.5, h * 0.3)                      # bấm giữa hình: không đổi gì
+            self.assertAlmostEqual(w.matte.parts()[0], 0.1, delta=0.02)
+            drag(h * w.matte.parts()[0], 0)            # kéo sát mép = bỏ viền trên
+            self.assertEqual(w.matte.parts()[0], 0)
+            w.matte.sliders[0].setValue(8)
+            self.assertAlmostEqual(w.matte.parts()[0], 0.08, delta=0.005)
+            w.matte.box.setCurrentIndex(w.matte.box.findData("vua"))
+            self.assertEqual(c.s.matte, "vua")
+            self.assertEqual(w.matte.sliders[0].value(), w.matte.sliders[1].value())
+            w.matte.box.setCurrentIndex(0)
+            pump(0.05)
+            self.assertFalse(w.matte.group.isVisible())
+            self.assertIn("trên 0%, dưới 15%", self._command({"do": "matte", "where": "bottom", "percent": 15}))
+            w.command_bar._apply()
+            self.assertEqual(c.s.matte, "t:0:15")
+            self._command({"do": "matte", "size": "none"})
+            w.command_bar._apply()
+            self.assertEqual(c.s.matte, "")
+
+    def test_mic_button(self):
+        from talivedub import voice_input
+        w, c, _cs, _X = self._speech_track()
+        bar = w.command_bar
+        self.addCleanup(bar._clear)
+        c.cues[0].translation = "Gặp Thiên Phong"
+        audio, spoken = np.zeros(1600, np.float32), []
+
+        def say(text, reply=None):
+            from types import SimpleNamespace
+            model = SimpleNamespace(complete=lambda *a, **k: spoken.append(a[1]) or json.dumps(reply))
+            with mock.patch.object(voice_input, "model_dir", lambda _r: TMP), \
+                    mock.patch.object(voice_input.Listener, "_record", staticmethod(lambda _s: (audio, 16000, True))), \
+                    mock.patch.object(voice_input.Listener, "_transcribe", lambda *_a: text), \
+                    mock.patch.object(c, "_make_translator", lambda _c: model):
+                bar.mic_btn.click()
+                self.assertTrue(pump(5, lambda: not bar.listener.recording))
+                pump(0.4)
+        c.clock.play()
+        say("đổi thiên phong thành nhất tuyến thiên", {"do": "replace", "find": "thiên phong", "to": "nhất tuyến thiên"})
+        self.assertTrue(c.clock.playing, "nghe xong phát tiếp như cũ")
+        c.clock.pause()
+        self.assertEqual((bar.edit.text(), spoken), ("đổi thiên phong thành nhất tuyến thiên",) * 1 + (["đổi thiên phong thành nhất tuyến thiên"],))
+        self.assertEqual(c.cues[0].translation, "Gặp Thiên Phong")
+        say("làm đi")                                              # duyệt bằng giọng, không hỏi model
+        self.assertEqual((c.cues[0].translation, len(spoken)), ("Gặp Nhất Tuyến Thiên", 1))
+        say("hoàn tác", {"do": "undo"})
+        self.assertEqual(c.cues[0].translation, "Gặp Thiên Phong")
+
+        with mock.patch.object(voice_input, "model_dir", lambda _r: None), mock.patch("talivedub.ui_main.ask", return_value=False) as asked:
+            bar.mic_btn.click()
+        asked.assert_called_once()
+        self.assertFalse(bar.listener.recording)
+
+    def test_speech_end_detection(self):
+        from talivedub.voice_input import SpeechEnd
+        rng = np.random.default_rng(1)
+        for noise in (0.0005, 0.004):
+            end, t = SpeechEnd(), 0.0
+            stop = None
+            for k in range(200):
+                t = k * 0.05
+                loud = 0.08 if 0.6 <= t < 2.4 and not 1.4 <= t < 1.9 else 0.0        # nghỉ nửa giây giữa câu
+                if end.feed(rng.normal(0, noise + loud, 800).astype(np.float32), 0.05):
+                    stop = t
+                    break
+            self.assertTrue(end.heard)
+            self.assertAlmostEqual(stop, 2.4 + 1.1, delta=0.2)
+        end = SpeechEnd()
+        n = next(k for k in range(400) if end.feed(rng.normal(0, 0.001, 800).astype(np.float32), 0.05))
+        self.assertFalse(end.heard)
+        self.assertAlmostEqual(n * 0.05, 6, delta=0.2)
+
+    def test_editor_shown_before_any_video(self):
+        from talivedub.ui_main import MainWindow
+        w = MainWindow()
+        try:
+            w.show()
+            pump(0.4)
+            self.assertTrue(w.loaded_box.isVisible() and w.left_transport.isVisible() and w.empty_hint.isVisible())
+            self.assertFalse(w.srt_box.isVisible())
+            self.assertFalse(w.seg_bar.isEnabled() or w.dub_export_btn.isEnabled())
+            w.paste_btn.click()
+            pump(0.3)
+            self.assertTrue(w.srt_box.isVisible() and w.paste_back_btn.isVisible())
+            w.paste_back_btn.click()
+            pump(0.3)
+            self.assertTrue(w.loaded_box.isVisible())
+            w.c.load_text(srt(5), "x")
+            pump(0.4)
+            self.assertTrue(w.seg_bar.isEnabled() and w.command_bar.isEnabled())
+            self.assertFalse(w.empty_hint.isVisible())
+        finally:
+            w.close()
+
+    def test_command_times(self):
+        from talivedub.commands import Refuse, seconds
+        for v, want in ((90, 90), ("1:30", 90), ("1:02:03", 3723), ("phút 2", 120), ("phút thứ 5", 300), ("phút 1 giây 40", 100),
+                        ("1 phút 40 giây", 100), ("45 giây", 45), ("0,5", 0.5), ("2 giờ", 7200)):
+            self.assertEqual(seconds(v), want, v)
+        for v in ("abc", "", None):
+            self.assertRaises(Refuse, seconds, v)
+
+    def test_command_shorten_and_silence(self):
+        w, c, _cs, _X = self._speech_track()
+        self.addCleanup(w.command_bar._clear)
+        c.clips.clear()
+        long = " ".join(["từ"] * 80)
+        c.cues[4].translation = c.cues[6].translation = long
+        reply = lambda system, *_a: '{"do":"shorten"}' if "JSON" in system else "ngắn thôi nhé"   # noqa: E731
+        self.assertIn("Rút gọn 2 câu", self._command(reply))
+
+        def keep_first(rows):
+            rows.pop()
+            return True
+        with mock.patch.object(w.command_bar, "_review", keep_first):
+            w.command_bar._apply()
+        self.assertEqual((c.cues[4].translation, c.cues[6].translation), ("ngắn thôi nhé", long))
+
+        self.assertIn("Chưa có bản xem trước", self._command({"do": "cut_silence"}))
+        with mock.patch.object(w.preview, "cached_file", lambda _v: Path("x.mp4")), \
+                mock.patch("talivedub.video_editor_tab.detect_silence_ranges", return_value=[(6.0, 12.0), (18.2, 19.9)]):
+            self._command({"do": "cut_silence", "min": 1})
+        w.command_bar._apply()
+        red = [(round(s * c.duration, 2), round(e * c.duration, 2)) for s, e, k in w.seg_bar.segments if not k]
+        self.assertEqual(red, [(8.15, 9.85), (18.35, 19.75)], "không được cắt vào chỗ giọng Việt đang đọc")
 
     def test_paste_panel_can_be_closed(self):
         from PySide6.QtTest import QTest
@@ -1032,6 +1331,46 @@ class ChineseTranslationTest(unittest.TestCase):
         self.assertEqual([c.is_translated for c in again.cues], [False, True])
 
 
+class ThemeTest(unittest.TestCase):
+    def test_popups_are_readable(self):
+        """Mọi menu, hộp thoại, chú thích: nền tối, chữ sáng (lỗi cũ: chữ trắng trên nền trắng của Windows)."""
+        from PySide6.QtGui import QColor, QPalette
+        from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
+        from talivedub import theme
+        light = QPalette(QColor("#f0f0f0"))                # giả Windows đang để nền sáng
+        light.setColor(QPalette.Base, QColor("white"))
+        font = app.font()
+        app.setPalette(light)
+        theme.apply(app)
+        self.addCleanup(app.setStyleSheet, "")
+        self.addCleanup(app.setPalette, QPalette())
+        self.addCleanup(app.setFont, font)
+        from talivedub.ui_main import MainWindow
+        w = MainWindow()
+        self.addCleanup(w.close)
+        w.show()
+        w.c.load_text(srt(5), "x")
+        pump(0.4)
+        parents = {"ô lệnh": w.command_bar, "danh sách": w, "dải lời": w.track_panel.cue_strip, "dải đọc": w.track_panel.read_strip,
+                   "ô nhập": w.cue_search}
+        for name, parent in parents.items():
+            for box in (QMenu(parent), QDialog(parent), QMessageBox(parent)):
+                if isinstance(box, QMenu):
+                    box.addAction("Dòng chữ thử")
+                    box.addAction("Dòng tắt").setEnabled(False)
+                elif isinstance(box, QMessageBox):
+                    box.setText("Dòng chữ thử")
+                box.resize(260, 120)
+                box.show()
+                pump(0.05)
+                img = box.grab().toImage()
+                gray = sorted(img.pixelColor(x, y).lightness() for x in range(0, img.width(), 3) for y in range(0, img.height(), 2))
+                self.assertLess(gray[len(gray) // 2], 70, f"{type(box).__name__} mở từ {name}: nền phải tối")
+                if not type(box) is QDialog:
+                    self.assertGreater(gray[-1], 150, f"{type(box).__name__} mở từ {name}: chữ phải sáng")
+                box.close()
+                box.deleteLater()
+
 class PronounceTest(unittest.TestCase):
     def setUp(self):
         from talivedub.pronounce import Pronouncer
@@ -1113,6 +1452,26 @@ class SubtitleStyleTest(unittest.TestCase):
             s.split_text(f"{i} {self.TEXT} {self.TEXT}", 1920, 1080)
         self.assertLess(time.monotonic() - t, 10)
 
+    def test_matte(self):
+        s = self.s
+        self.assertEqual([s.matte_bars(1920, 1080, k)[1] for k in ("", "mong", "vua", "day")], [0, 60, 138, 192])
+        self.assertEqual(s.matte_bars(1920, 1080, s.custom_matte(0, .15)), (0, 162))
+        self.assertEqual(s.matte_filter(1920, 1080, s.custom_matte(0, .15)).count("drawbox"), 1)
+        self.assertEqual((s.custom_matte(0, 0), s.custom_matte(.9, .101)), ("", "t:40:10.1"))
+        for bad in ("t:", "t:a:b", "xyz", "t:5"):
+            self.assertEqual(s.matte_bars(1920, 1080, bad)[1], 0, bad)
+        self.assertEqual(s.matte_bars(2560, 1080, "mong"), (0, 0), "video đã rộng hơn 2:1 thì không thêm viền")
+        self.assertEqual(s.matte_filter(2560, 1080, "mong"), "")
+        for w, h in ((1920, 1080), (1080, 1920), (640, 360)):
+            for k in s.MATTES:
+                bar = s.matte_bars(w, h, k)[1]
+                self.assertEqual(bar % 2, 0)
+                for _n, scale in s.SIZES.values():
+                    _px, rows, box = s._layout(("Bạn nghĩ sao?",), w, h, scale, k)
+                    top, bottom = rows[0][2] - _px * 0.5, rows[0][2] + _px * 0.5
+                    self.assertTrue(top >= h - bar or bottom <= h - bar, f"{w}×{h} {k}: chữ không được vắt ngang mép viền")
+                    self.assertLess(bottom, h)
+
     def test_timing_and_ass(self):
         s = self.s
         ev = s.timed_chunks([(1, 7, self.TEXT), (7.2, 9, "Câu hai."), (8.5, 10, "Đè {x}")], 1920, 1080)
@@ -1126,6 +1485,46 @@ class SubtitleStyleTest(unittest.TestCase):
         ass = s.build_ass(ev, 1920, 1080, "khung")
         self.assertIn("Đè (x)", ass)
         self.assertIn("\\p1", ass)
+
+
+class CleanupTest(unittest.TestCase):
+    def test_only_junk_is_removed(self):
+        from talivedub import cleanup
+        data = TMP / "don"
+        old = time.time() - 3600
+
+        def make(name, size=10, age=old):
+            p = data / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"x" * size)
+            os.utime(p, (age, age))
+            return p
+        keep = [make("recordings/xong.mp4"), make("recordings/xong.vi.srt", 0), make("downloads/Phim [abc].mp4"),
+                make("projects/a.hdsplay"), make("cache/preview/dang_mo.mp4"), make("recordings/dang_quay.mp4", 0, time.time())]
+        make("cache/export/job-1/mixed.mp4", 100)
+        os.utime(data / "cache/export/job-1", (old, old))
+        gone = [data / "cache/export/job-1", make("recordings/hong.mp4", 0), make("downloads/Phim.f137.mp4.part"),
+                make("cache/preview/cu.mp4", 1000)]
+        junk = cleanup.broken_leftovers(data) + cleanup.previews(data, keep=keep[4])
+        self.assertEqual({str(p) for p in junk}, {str(p) for p in gone})
+        self.assertEqual(cleanup.remove(junk), 1110)
+        self.assertTrue(all(p.exists() for p in keep))
+        self.assertFalse(any(p.exists() for p in gone))
+
+    def test_export_downloads_into_temp_unless_user_has_it(self):
+        from talivedub.dub_export import DubExporter
+        from types import SimpleNamespace
+        data = TMP / "don2"
+        (data / "downloads").mkdir(parents=True)
+        ex = DubExporter(SimpleNamespace(s=SimpleNamespace(data=data)), data)
+        ex.preview, ex.media, ex.url, ex._say = None, ("", {}), "u", lambda *a: None
+        used = []
+        with mock.patch("talivedub.downloader.download", lambda url, folder, *a, **k: used.append(folder) or folder / "x.mp4"):
+            for ex.video_id, ex.tidy in (("abc", True), ("abc", False), ("fb_123", True)):
+                ex._get_video(data / "work")
+            (data / "downloads" / "Phim [123].mp4").write_bytes(b"x")
+            ex._get_video(data / "work")
+        self.assertEqual([p.name for p in used], ["work", "downloads", "work", "downloads"])
 
 
 class DubExportTest(unittest.TestCase):
@@ -1211,6 +1610,22 @@ class DubExportTest(unittest.TestCase):
                 self.assertIn("00:00:10", out.with_suffix(".vi.srt").read_text("utf-8"))
                 self.assertNotIn("Câu 1", out.with_suffix(".vi.srt").read_text("utf-8"))
                 self.assertEqual(Settings.load().sub_style, "tat")
+                w.matte.box.setCurrentIndex(w.matte.box.findData("vua"))       # viền đen, không vẽ chữ
+                out.unlink()
+                w._toggle_dub_export()
+                self.assertTrue(pump(60, lambda: not w._dub_exporter.is_running and "Xuất" in w.dub_export_btn.text()))
+                out = next((TMP / "data" / "recordings").glob("Phim*longtieng.mp4"))
+                gray = subprocess.run(["ffmpeg", "-v", "error", "-ss", "5", "-i", str(out), "-frames:v", "1", "-f", "image2pipe",
+                                       "-c:v", "pgm", "-"], capture_output=True).stdout
+                fw, fh = map(int, gray.split(None, 3)[1:3])
+                img = np.frombuffer(gray[-fw * fh:], np.uint8).reshape(fh, fw)
+                from talivedub.sub_style import matte_bars
+                bar = matte_bars(fw, fh, "vua")[1]
+                self.assertGreater(bar, 0)
+                self.assertLess(int(img[:bar - 1].max()), 30)
+                self.assertLess(int(img[-bar + 1:].max()), 30)
+                self.assertGreater(int(img[bar + 2:-bar - 2].max()), 60)
+                w.matte.box.setCurrentIndex(0)
                 w.sub_style_box.setCurrentIndex(0)
                 delay[0] = 5.0
                 c.clips.clear()
@@ -1284,12 +1699,13 @@ class RecordingTest(unittest.TestCase):
 
 class EditorTest(unittest.TestCase):
     def setUp(self):
+        shutil.rmtree(TMP / "projects" / "_cat", ignore_errors=True)      # phần chỉnh của bài thử trước
         self.w = VideoEditorTab(TMP / "recordings")
         self.w.resize(900, 700)
         self.w.show()
         self.frames = frames = []
         self.w.load_video(clip("src12.mp4", 12, "1280x720"))
-        self.w.video_w.videoSink().videoFrameChanged.connect(lambda _f: frames.append(1))
+        self.w.canvas.sink.videoFrameChanged.connect(lambda _f: frames.append(1))
         self.assertTrue(pump(5, lambda: self.w._duration > 0))
 
     def tearDown(self):
@@ -1331,6 +1747,146 @@ class EditorTest(unittest.TestCase):
         self.assertTrue(pump(40, lambda: not w._exporting))
         self.assertAlmostEqual(media_seconds(TMP / "quiet_clean.mp4"), 12, delta=0.4)
         self.assertFalse(list(TMP.glob("*.dang-xuat*")))
+
+    def _frame_at(self, path, sec):
+        from PySide6.QtGui import QImage
+        png = TMP / "khung.png"
+        ffmpeg("-ss", f"{sec}", "-i", path, "-frames:v", "1", png)
+        return QImage(str(png)).convertToFormat(QImage.Format_RGB32)
+
+    def _export(self):
+        w = self.w
+        w._start_export()
+        self.assertTrue(pump(60, lambda: not w._exporting))
+        self.assertIn("✅", w.status_lbl.text())
+        return TMP / w.status_lbl.text().split(": ", 1)[1].split(" (")[0]
+
+    def test_preview_equals_export(self):
+        """Khung, viền, chữ, ảnh, GIF: file xuất ra phải giống khung xem trước."""
+        from PySide6.QtCore import QSize
+        from PySide6.QtGui import QColor, QImage
+        w = self.w
+        self.assertTrue(pump(5, lambda: self.frames))
+        png, gif = TMP / "o.png", TMP / "g.gif"
+        im = QImage(200, 100, QImage.Format_RGB32)
+        im.fill(QColor("#ff00ff"))
+        im.save(str(png))
+        ffmpeg("-f", "lavfi", "-i", "color=yellow:size=80x80:rate=5:duration=1", gif)
+        w.seg_bar.set_segments([[0, 0.25, False], [0.25, 1, True]])                        # bỏ 3 giây đầu
+        w.tracks.load_state([{"path": str(png), "name": "o", "start": 0.4, "end": 0.6, "rx": 0.1, "ry": 0.4},
+                             {"path": str(gif), "name": "g", "start": 0.3, "end": 0.7, "rx": 0.9, "ry": 0.6}],
+                            [{"text": "Phần 1: chữ khá dài để phải xuống dòng", "start": 0.4, "end": 0.6, "color": "#ffe14d"}])
+        for frame, size in (("doc_mo", (1080, 1920)), ("doc", (1080, 1920)), ("", (1280, 720))):
+            w.frame_box.setCurrentIndex(w.frame_box.findData(frame))
+            w.canvas.pan = 0.2
+            w.matte.set("t:0:15")
+            out = self._export()
+            self.assertAlmostEqual(media_seconds(out), 9, delta=0.3)
+            for t in (6.0, 4.0, 10.0):                    # có đủ / chỉ GIF / không có gì
+                self.frames.clear()
+                w.seek(t)
+                pump(1.5, lambda: len(self.frames) > 1)
+                pump(0.3)
+                got = self._frame_at(out, t - 3)
+                self.assertEqual((got.width(), got.height()), size)
+                ps, o = w.canvas._picture_size(), w.canvas._origin()
+                seen = w.canvas.grab().toImage().copy(int(o.x()), int(o.y()), ps.width(), ps.height())
+                small = QSize(60, 60)
+                a, b = (x.scaled(small, Qt.IgnoreAspectRatio, Qt.SmoothTransformation) for x in (got, seen))
+                diff = [abs(p - q) for y in range(60) for x in range(60)
+                        for p, q in zip(a.pixelColor(x, y).getRgb()[:3], b.pixelColor(x, y).getRgb()[:3])]
+                self.assertLess(sum(diff) / len(diff), 9, (frame, t))
+                self.assertLess(sum(d > 60 for d in diff) / len(diff), 0.03, (frame, t))
+                self.assertLess(max(a.pixelColor(30, 58).getRgb()[:3]), 30, "viền dưới phải đen")
+
+    def test_edits_saved_per_video(self):
+        w, first = self.w, self.w._video_path
+        w.seg_bar.set_segments([[0, 0.5, True], [0.5, 1, False]])
+        w.tracks.put_text("Phần 1", 0.1, 0.3)
+        w.frame_box.setCurrentIndex(w.frame_box.findData("doc"))
+        w.matte.set("t:0:20")
+        w.vol_slider.setValue(130)
+        w.load_video(clip("other.mp4", 5, "640x360"))
+        self.assertTrue(pump(5, lambda: abs(w._duration - 5) < 0.2))
+        self.assertEqual((len(w.seg_bar.segments), w.tracks.texts, w.canvas.matte(), w.canvas.frame, w.vol_slider.value()),
+                         (1, [], "", "", 100), "video mới phải về mặc định")
+        w.load_video(first)
+        self.assertTrue(pump(5, lambda: w._duration > 11))
+        self.assertEqual([k for *_x, k in w.seg_bar.segments], [True, False])
+        self.assertEqual((w.tracks.texts[0]["text"], w.canvas.matte(), w.canvas.frame, w.vol_slider.value()), ("Phần 1", "t:0:20", "doc", 130))
+        self.assertIn("lần trước", w.status_lbl.text())
+        w._state_path().write_text("{hỏng", "utf-8")
+        w._loading = True
+        w.load_video(first)
+        self.assertTrue(pump(5, lambda: w._duration > 11))
+        self.assertEqual(w.canvas.frame, "")
+
+    def test_export_cancel_and_new_name(self):
+        w = self.w
+        w.load_video(clip("dai.mp4", 60, "1920x1080"))
+        self.assertTrue(pump(5, lambda: w._duration > 59))
+        w._export_or_cancel()
+        self.assertTrue(pump(20, lambda: "Huỷ" in w.btn_export.text() and "0%" not in w.btn_export.text()))
+        w._export_or_cancel()
+        self.assertTrue(pump(5, lambda: not w._exporting))
+        self.assertEqual((w.status_lbl.text(), w.btn_export.text()), ("Đã huỷ xuất video.", w.EXPORT_TEXT))
+        self.assertFalse(list(TMP.glob("dai_*")))
+        w.load_video(clip("src12.mp4", 12, "1280x720"))
+        self.assertTrue(pump(5, lambda: abs(w._duration - 12) < 0.2))
+        w.quality_box.setCurrentIndex(w.quality_box.findData("nhe"))
+        w.vol_slider.setValue(0)
+        a, b = self._export(), self._export()
+        self.assertNotEqual(a, b, "không được ghi đè lần xuất trước")
+        self.assertTrue(a.exists() and b.exists())
+        log = subprocess.run(["ffmpeg", "-i", str(b), "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
+        self.assertIn("max_volume: -91", log)
+
+    def test_drag_layers_on_picture(self):
+        w = self.w
+        cv = w.canvas
+        self.assertTrue(pump(5, lambda: self.frames))
+        w.tracks.put_text("Chữ", 0.0, 0.5)
+        clip_ = w.tracks.texts[0]
+
+        def ev(kind, p):
+            return QMouseEvent(kind, p, cv.mapToGlobal(p), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        o, size = cv._origin(), cv._picture_size()
+        at = cv._shown()[0][2].center() + o
+        cv.mousePressEvent(ev(QEvent.MouseButtonPress, at))
+        cv.mouseMoveEvent(ev(QEvent.MouseMove, at + QPointF(0, size.height() * 0.5)))
+        cv.mouseReleaseEvent(ev(QEvent.MouseButtonRelease, at))
+        self.assertGreater(clip_["ry"], 0.55)
+        self.assertEqual(clip_["rx"], 0.5)
+        self.assertEqual(cv.matte(), "", "kéo chữ không được đụng tới viền")
+        w.seek(9)
+        self.assertEqual(cv._shown(), [])
+        w.frame_box.setCurrentIndex(w.frame_box.findData("doc"))
+        mid = QPointF(cv.width() / 2, cv.height() / 2)
+        cv.mousePressEvent(ev(QEvent.MouseButtonPress, mid))
+        cv.mouseMoveEvent(ev(QEvent.MouseMove, mid + QPointF(80, 0)))
+        cv.mouseReleaseEvent(ev(QEvent.MouseButtonRelease, mid))
+        self.assertLess(cv.pan, 0.45, "kéo hình sang phải thì thấy phần bên trái")
+        w._jump_edge(-1)
+        self.assertAlmostEqual(w._pos, 6, delta=0.1)
+
+    def test_edit_commands(self):
+        from talivedub.commands import Refuse
+        from talivedub.edit_commands import EXAMPLES as EX, EditCommands
+        w = self.w
+        cmd = EditCommands(SimpleNamespace(c=None), w)
+        self.assertTrue(cmd.ready() and EX)
+        cmd.plan({"do": "cut", "start": "0:00", "end": "0:03"}).run()
+        cmd.plan({"do": "cut", "last": 2}).run()
+        red = [(round(s * w._duration), round(e * w._duration)) for s, e, k in w.seg_bar.segments if not k]
+        self.assertEqual(red, [(0, 3), (10, 12)])
+        cmd.plan({"do": "undo"}).run()
+        for d in ({"do": "frame", "kind": "mo"}, {"do": "matte", "where": "bottom", "percent": 15}, {"do": "volume", "percent": 130},
+                  {"do": "quality", "kind": "net"}, {"do": "text", "text": "Phần 1", "start": "0:01", "end": "0:04"}, {"do": "goto", "to": "0:05"}):
+            cmd.plan(d).run()
+        self.assertEqual((w.canvas.frame, w.canvas.matte(), w.vol_slider.value(), w.quality_box.currentData(), w.tracks.texts[0]["text"], w._pos),
+                         ("doc_mo", "t:0:15", 130, "net", "Phần 1", 5))
+        for bad in ({"do": "unknown"}, {"do": "replace", "find": "a", "to": "b"}, {"do": "frame"}, {"do": "text"}, {"do": "cut", "start": "9:00", "end": "9:10"}):
+            self.assertRaises(Refuse, cmd.plan, bad)
 
     def test_broken_file_reports_error(self):
         bad = TMP / "bad.mp4"

@@ -163,10 +163,11 @@ class DubExporter:
         self.preview = preview
         self.voice_volume, self.duck = c.s.volume, c.s.duck_volume
         self.duck_always, self.speed = c.s.duck_always, c.s.speed
-        self.sub_style = c.s.sub_style
+        self.sub_style, self.matte = c.s.sub_style, c.s.matte
         self.sub_scale = sub_style.SIZES.get(c.s.sub_size, sub_style.SIZES["vua"])[1]
         self.spoken: dict[int, tuple[float, float]] = {}      # câu → lúc giọng thật sự đọc, để chữ khớp giọng
         self._sub_note = ""
+        self.tidy = c.s.export_tidy
         sub_style.ensure_font()
         c.translate_everything = True          # dịch hết cả video ngay, không chờ xem tới đâu dịch tới đó
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -252,8 +253,12 @@ class DubExporter:
                 raise ExportError("RedNote chưa gửi link video. Phát video vài giây rồi bấm Lồng tiếng lại.")
             return downloader.download(self.media[0], work, lambda m: self._say(5, m), self._cancel,
                                        headers=self.media[1]), ""
+        downloads = Path(self.c.s.data) / "downloads"
+        # Dọn sau khi xuất: tải vào thư mục tạm, xong việc là mất cùng thư mục. Video người dùng đã tự bấm Tải thì dùng
+        # lại và để nguyên.
+        folder = downloads if not self.tidy or self._downloaded_before(downloads) else work
         try:
-            return downloader.download(self.url, Path(self.c.s.data) / "downloads", lambda m: self._say(5, m),
+            return downloader.download(self.url, folder, lambda m: self._say(5, m),
                                        self._cancel), ""
         except downloader.DownloadError as e:
             self._check()
@@ -261,6 +266,10 @@ class DubExporter:
                 debug_log(f"xuất lồng tiếng: không tải được bản đẹp ({e}), dùng bản xem trước")
                 return self.preview, " · dùng bản 360p vì không tải được bản nét"
             raise ExportError(str(e)) from None
+
+    def _downloaded_before(self, folder: Path) -> bool:
+        vid = self.video_id.split("_", 1)[1] if self.video_id.startswith(("fb_", "bili_")) else self.video_id
+        return bool(vid) and any(p.stem.endswith(f"[{vid}]") for p in folder.glob("*.mp4"))
 
     def _is_kept(self, cue: Cue) -> bool:
         r = cue.start / max(1.0, self.seg_duration)
@@ -370,7 +379,7 @@ class DubExporter:
         if keep is not None:
             events = shift_cues(events, keep)
         text = sub_style.build_ass([(q.start, q.end, q.translation.split("\n")) for q in events], w, h,
-                                   self.sub_style, self.sub_scale)
+                                   self.sub_style, self.sub_scale, self.matte)
         (work / "sub.ass").write_text(text, "utf-8")
         (work / "fonts").mkdir(exist_ok=True)
         shutil.copyfile(resource_path("fonts", sub_style.FONT_FILE), work / "fonts" / sub_style.FONT_FILE)
@@ -401,13 +410,15 @@ class DubExporter:
             if keep and self.segments[-1][2]:
                 keep[-1] = (keep[-1][0], total)      # thanh thời gian dừng ở câu cuối, video còn dài hơn
             keep = [(a, min(b, total)) for a, b in keep if a < total]
-        if keep is not None or burn:       # cắt đoạn Đỏ và vẽ chữ trong cùng một lần nén: nhanh hơn, hình không xuống cấp hai lần
-            subs = self._write_subs(work, mixed, cues, keep) if burn else ""
-            what = "vẽ phụ đề" if burn else "cắt bỏ đoạn Đỏ"
+        filters = [sub_style.matte_filter(*self._frame_size(mixed), self.matte)] if self.matte else []
+        if keep is not None or burn or any(filters):   # cắt đoạn Đỏ, viền đen và vẽ chữ trong cùng một lần nén: nhanh hơn, hình không xuống cấp hai lần
+            if burn:
+                filters.append(self._write_subs(work, mixed, cues, keep))      # sau viền: chữ nằm trên nền đen
+            what = "vẽ phụ đề" if burn else "cắt bỏ đoạn Đỏ" if keep is not None else "vẽ viền"
             done = work / "done.mp4"
             export_clean_video(mixed.resolve(), keep, done.resolve(), ffmpeg, _find_bin("ffprobe"), jobs=self._jobs,
                                on_progress=lambda p: self._say(88 + p * 0.1, f"đang {what} {p}%"),
-                               video_filter=subs, cwd=work)
+                               video_filter=",".join(f for f in filters if f), cwd=work)
             mixed = done
             if keep is not None:
                 cues = shift_cues(cues, keep)

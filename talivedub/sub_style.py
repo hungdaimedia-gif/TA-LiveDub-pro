@@ -26,6 +26,9 @@ STYLES = {               # khoá: (tên, màu chữ, viền đen?, khung nền?)
 }
 SIZES = {"nho": ("Nhỏ", 0.85), "vua": ("Vừa", 1.0), "lon": ("Lớn", 1.2)}
 
+# Viền đen trên dưới kiểu điện ảnh: (tên, tỉ lệ khung còn lại với video ngang, phần chiều cao mỗi bên với video dọc / vuông)
+MATTES = {"mong": ("Mỏng 2:1", 2.0, 0.06), "vua": ("Vừa 2.39:1", 2.39, 0.10), "day": ("Dày 2.76:1", 2.76, 0.14)}
+
 MAX_LINES = 1            # đổi thành 2 thì mỗi cụm được xuống dòng
 BOTTOM = 0.965           # mép dưới của chữ, theo chiều cao khung
 LINE_H = 1.26            # khoảng cách dòng, theo cỡ chữ
@@ -170,11 +173,55 @@ def timed_chunks(items: list[tuple[float, float, str]], w: int, h: int, scale: f
 
 # ======================================================================= bố cục chung + hai cách vẽ
 
-def _layout(lines, w: float, h: float, scale: float):
-    """(cỡ chữ, [(chữ, tâm x, tâm y)], khung nền)."""
+MATTE_MAX = 0.40         # mỗi viền tối đa 40 % chiều cao
+
+
+def custom_matte(top: float, bottom: float) -> str:
+    """Viền trên / dưới tự chỉnh (phần chiều cao, 0–0,4) → chuỗi lưu trong cài đặt. Cả hai bằng 0 = không viền."""
+    t, b = (round(max(0.0, min(MATTE_MAX, v)) * 100, 1) for v in (top, bottom))
+    return f"t:{t:g}:{b:g}" if t or b else ""
+
+
+def matte_bars(w: float, h: float, matte: str) -> tuple[int, int]:
+    """Chiều cao (viền trên, viền dưới), số chẵn cho khớp điểm màu của video."""
+    if w <= 0 or h <= 0 or not matte:
+        return 0, 0
+    if matte.startswith("t:"):
+        try:
+            parts = [max(0.0, min(MATTE_MAX, float(x) / 100)) * h for x in matte.split(":")[1:3]]
+        except ValueError:
+            return 0, 0
+    elif matte in MATTES:
+        _name, ratio, part = MATTES[matte]
+        parts = [(h - w / ratio) / 2 if w > h * 1.1 else h * part] * 2     # video vốn đã rất rộng thì có thể bằng 0
+    else:
+        return 0, 0
+    top, bottom = (max(0, round(x / 2) * 2) for x in (parts + [0.0, 0.0])[:2])
+    return top, bottom
+
+
+def matte_filter(w: int, h: int, matte: str) -> str:
+    """Bộ lọc ffmpeg vẽ viền đen; không cần thì rỗng."""
+    top, bottom = matte_bars(w, h, matte)
+    return ",".join(f"drawbox=x=0:y={y}:w=iw:h={n}:color=black:t=fill" for y, n in (("0", top), (f"ih-{bottom}", bottom)) if n)
+
+
+def paint_matte(p: QPainter, w: float, h: float, matte: str):
+    top, bottom = matte_bars(w, h, matte)
+    if top:
+        p.fillRect(QRectF(0, 0, w, top), Qt.black)
+    if bottom:
+        p.fillRect(QRectF(0, h - bottom, w, bottom), Qt.black)
+
+
+def _layout(lines, w: float, h: float, scale: float, matte: str = ""):
+    """(cỡ chữ, [(chữ, tâm x, tâm y)], khung nền). Có viền đen: chữ vừa thì nằm giữa viền, không thì nằm ngay trên viền."""
     px = font_px(w, h, scale)
-    bottom = h * BOTTOM
     step = px * LINE_H
+    bottom = h * BOTTOM
+    if bar := matte_bars(w, h, matte)[1]:
+        need = step * len(lines)
+        bottom = h - (bar - need) / 2 if bar >= need * 1.1 else h - bar - px * 0.35
     rows = [(t, w / 2, bottom - step * (len(lines) - i - 0.5)) for i, t in enumerate(lines)]
     tw = max(_em(t) for t in lines) * px
     box = QRectF(w / 2 - tw / 2 - px * BOX_PAD[0], bottom - step * len(lines) - px * BOX_PAD[1],
@@ -182,18 +229,18 @@ def _layout(lines, w: float, h: float, scale: float):
     return px, rows, box
 
 
-def bounds(lines, w: float, h: float, scale: float = 1.0) -> QRectF:
+def bounds(lines, w: float, h: float, scale: float = 1.0, matte: str = "") -> QRectF:
     """Vùng chữ chiếm (kể cả viền, bóng) để đặt cửa sổ nổi vừa khít."""
-    px, _rows, box = _layout(lines, w, h, scale)
+    px, _rows, box = _layout(lines, w, h, scale, matte)
     return box.adjusted(-px * 0.2, -px * 0.2, px * 0.2, px * 0.2)
 
 
-def paint(p: QPainter, lines, w: float, h: float, style: str = "capcut", scale: float = 1.0):
+def paint(p: QPainter, lines, w: float, h: float, style: str = "capcut", scale: float = 1.0, matte: str = ""):
     """Vẽ phụ đề vào khung w × h, gốc toạ độ ở góc trên trái khung."""
     if not lines:
         return
     _name, color, outline, boxed = STYLES.get(style) or STYLES["capcut"]
-    px, rows, box = _layout(lines, w, h, scale)
+    px, rows, box = _layout(lines, w, h, scale, matte)
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
     p.setPen(Qt.NoPen)
@@ -241,7 +288,7 @@ def _rounded(box: QRectF, r: float) -> str:
             f"b {k:.1f} {h:.1f} 0 {h - k:.1f} 0 {h - r:.1f} l 0 {r:.1f} b 0 {k:.1f} {k:.1f} 0 {r:.1f} 0")
 
 
-def build_ass(events, w: int, h: int, style: str = "capcut", scale: float = 1.0) -> str:
+def build_ass(events, w: int, h: int, style: str = "capcut", scale: float = 1.0, matte: str = "") -> str:
     """events: [(bắt đầu, kết thúc, các dòng)] → nội dung file .ass cho khung w × h."""
     _name, color, outline, boxed = STYLES.get(style) or STYLES["capcut"]
     px = font_px(w, h, scale)
@@ -268,7 +315,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         span = f"{_ass_time(start)},{_ass_time(end)}"
         if span.split(",")[0] == span.split(",")[1]:
             continue
-        _px, rows, box = _layout(lines, w, h, scale)
+        _px, rows, box = _layout(lines, w, h, scale, matte)
         if boxed:
             out.append(f"Dialogue: 0,{span},Nen,,0,0,0,,{{\\pos({box.x():.1f},{box.y():.1f})\\p1}}{_rounded(box, px * 0.24)}\n")
         for text, cx, cy in rows:

@@ -114,6 +114,8 @@ class Settings:
     duck_always: bool = False          # giữ video gốc ở mức đó suốt lúc lồng tiếng, không trả to giữa các câu
     sub_style: str = "capcut"          # kiểu phụ đề (sub_style.STYLES) | "tat" = xuất dạng phụ đề bật / tắt được
     sub_size: str = "vua"              # nho | vua | lon
+    matte: str = ""                    # viền đen trên dưới kiểu điện ảnh (sub_style.MATTES); rỗng = không
+    export_tidy: bool = True           # xuất lồng tiếng xong thì xoá video gốc đã tải về để ghép
     overflow: str = "trim"
     bridge_ext_id: str = ""            # extension Chrome đã ghép đôi
     setup_prompted: bool = False

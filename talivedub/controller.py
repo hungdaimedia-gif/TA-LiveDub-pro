@@ -26,7 +26,7 @@ from .servers import LLAMA, is_installed
 from .settings import Settings, cache_dir
 from .textutil import (Fragment, WordFilter, is_line_level, is_sound_tag, merge_manual, merge_sentences,
                        parse_captions, split_lines, split_long_cues)
-from .translator import (AnthropicTranslator, BATCH_SIZE, CONTEXT_SIZE, BatchTranslator, Cancelled,
+from .translator import (needs_vi_title, translate_title, AnthropicTranslator, BATCH_SIZE, CONTEXT_SIZE, BatchTranslator, Cancelled,
                          OpenAICompatibleTranslator, TranslatorError)
 from .remote_dub import RemoteLink, RemoteSynth, RemoteTranslator
 from .url_extract import (_segs_to_srt as _segs_srt, extract_srt_from_url, preload_whisper, sensevoice_dir,
@@ -246,6 +246,40 @@ class Controller(QObject):
     @property
     def source_language(self) -> str:
         return self.video_language or self.s.language
+
+    @property
+    def title_vi(self) -> str:
+        return self.store.title_vi if self.store else ""
+
+    def set_title_vi(self, text: str):
+        """Người dùng tự sửa dòng tên tiếng Việt; rỗng = bỏ dòng đó."""
+        if self.store is None:
+            return
+        self.store.title_vi, self.store.title_fixed = " ".join(text.split()), True
+        self._save_cues()
+        self.changed.emit()
+
+    def _translate_title(self, store: CueStore, gen: int, cancel: threading.Event, translator):
+        """Chạy ở luồng nền. Nhường các câu đầu dịch trước để giọng đọc không phải chờ."""
+        for _ in range(60):
+            if cancel.is_set() or store.translated_count:
+                break
+            cancel.wait(0.5)
+        if cancel.is_set() or gen != self.translate_gen:
+            return
+        try:
+            text = translate_title(translator, store.title, cancel, GLOSSARY)
+        except Exception as e:   # noqa: BLE001 - không dịch được tên thì vẫn lồng tiếng bình thường
+            debug_log(f"dịch tên video lỗi: {type(e).__name__}: {e}")
+            return
+
+        def apply():
+            if text and not store.title_vi and not store.title_fixed:
+                store.title_vi = text
+                if store is self.store:
+                    self._save_cues()
+                    self.changed.emit()
+        self.post(apply)
 
     @property
     def cues(self) -> list[Cue]:
@@ -474,6 +508,13 @@ class Controller(QObject):
                 c.fit = c.fit or fit
         self._change_cues(change)
 
+    def rewrite_cues(self, changes: list[tuple[Cue, str]]):
+        """Đổi lời dịch nhiều câu một lượt. Cách đọc tự viết của các câu đó không còn khớp nên bỏ."""
+        def change():
+            for c, text in changes:
+                c.translation, c.say = text, ""
+        self._change_cues(change)
+
     def add_cue(self, start: float, text: str) -> Cue:
         """Thêm một câu để đọc tại `start`. Độ dài khối ước theo độ dài lời (khoảng 14 chữ cái mỗi giây)."""
         cue = Cue(-1, start, start + max(1.2, len(text) / 14), "", text, TRANSLATED, fixed=True, added=True)
@@ -555,6 +596,8 @@ class Controller(QObject):
         self._cancel_translation()
         with self.lock:
             self.text_epoch += 1
+            if not self.store.title_fixed:
+                self.store.title_vi = ""
             for c in self.store.cues:
                 if not c.fixed:       # lời người dùng tự viết / tự chia thì giữ
                     c.translation, c.state, c.dropped, c.say = None, PENDING, False, ""
@@ -611,6 +654,10 @@ class Controller(QObject):
             return AnthropicTranslator(key, s.api_model, s.api_base_url)
         return OpenAICompatibleTranslator(s.api_base_url, key, s.api_model)
 
+    @staticmethod
+    def _title_pending(store: CueStore) -> bool:
+        return not store.title_vi and not store.title_fixed and needs_vi_title(store.title)
+
     def _translate_loop(self, gen: int, cancel: threading.Event):
         store = self.store
         if not store:
@@ -625,6 +672,11 @@ class Controller(QObject):
                 self.prefetch()
                 self.status = f"Đã có đủ bản dịch trong cache ({store.translated_count}/{len(store)} câu)."
             self.post(all_cached)
+            if self._title_pending(store):       # video dịch từ trước, chỉ thiếu tên tiếng Việt
+                try:
+                    self._translate_title(store, gen, cancel, self._make_translator(cancel))
+                except Exception as e:   # noqa: BLE001
+                    debug_log(f"dịch tên video: không bật được bộ dịch: {e}")
             return
         s = self.s
         if s.compute == "remote":
@@ -645,6 +697,8 @@ class Controller(QObject):
             return
         bt = BatchTranslator(translator, self.source_language, s.name_list, s.live_filter,
                              title=store.title if store else "", glossary=GLOSSARY)
+        if self._title_pending(store):
+            threading.Thread(target=self._translate_title, args=(store, gen, cancel, translator), daemon=True).start()
         started = time.monotonic()
         n_workers = 1 if s.tier == "lan" else self.TRANSLATE_WORKERS
         workers = [threading.Thread(target=self._translate_worker, args=(gen, cancel, bt, w), daemon=True)
@@ -982,6 +1036,8 @@ class Controller(QObject):
         if self.source == "chrome":
             self._command_video(not self.clock.playing)
             return
+        if self.store is None:
+            return          # chưa có video: không có gì để phát
         if self.clock.playing:
             self.clock.pause()
         else:

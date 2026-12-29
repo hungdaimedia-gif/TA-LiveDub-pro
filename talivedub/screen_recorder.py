@@ -354,10 +354,10 @@ def _subtitle_window():
     class Window(QWidget):
         shown = None
 
-        def show_lines(self, lines, geom, style, scale):
-            if (lines, geom, style, scale) != self.shown:
-                self.shown = (lines, geom, style, scale)
-                box = sub_style.bounds(lines, geom[2], geom[3], scale).toAlignedRect()
+        def show_lines(self, lines, geom, style, scale, matte=""):
+            if (lines, geom, style, scale, matte) != self.shown:
+                self.shown = (lines, geom, style, scale, matte)
+                box = sub_style.bounds(lines, geom[2], geom[3], scale, matte).toAlignedRect()
                 self.setGeometry(box.translated(geom[0], geom[1]))
                 self.update()
             if not self.isVisible():
@@ -366,10 +366,10 @@ def _subtitle_window():
         def paintEvent(self, _e):
             if self.shown is None:
                 return
-            lines, (fx, fy, fw, fh), style, scale = self.shown
+            lines, (fx, fy, fw, fh), style, scale, matte = self.shown
             p = QPainter(self)
             p.translate(fx - self.x(), fy - self.y())
-            sub_style.paint(p, lines, fw, fh, style, scale)
+            sub_style.paint(p, lines, fw, fh, style, scale, matte)
 
     sub_style.ensure_font()
     w = Window()
@@ -388,6 +388,8 @@ class RecordingBorder:
         self._win = None
         self._bar = None
         self._sub_win = None
+        self._matte_wins: list = []
+        self.matte = ""
         self._sub_geom = None
         self._sub_enabled = True
         self.sub_style, self.sub_scale = "capcut", 1.0    # theo lựa chọn ở cửa sổ chính
@@ -459,6 +461,7 @@ class RecordingBorder:
             """Khung vừa dời / đổi cỡ: phụ đề nổi và overlay phải theo khung mới, rồi mới báo cửa sổ chính."""
             g = win_ref.geometry()
             self._sub_geom = (g.x() + pad, g.y() + pad, g.width() - pad * 2, g.height() - pad * 2)
+            self.place_matte()
             if self._sub_last_text:
                 self.set_subtitle(self._sub_last_text, self._sub_progress)
             if on_move:
@@ -706,12 +709,37 @@ class RecordingBorder:
             return
         if self._sub_win is None:
             self._sub_win = _subtitle_window()
-        self._sub_win.show_lines(lines, self._sub_geom, self.sub_style, scale)
+        self._sub_win.show_lines(lines, self._sub_geom, self.sub_style, scale, self.matte)
+
+    def place_matte(self):
+        """Hai viền đen trong khung quay (bấm xuyên qua được). Phụ đề luôn nằm trên viền."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QWidget
+
+        from . import sub_style
+
+        bars = sub_style.matte_bars(*self._sub_geom[2:], self.matte) if self._sub_geom else (0, 0)
+        if not any(bars):
+            for w in self._matte_wins:
+                w.hide()
+            return
+        while len(self._matte_wins) < 2:
+            w = QWidget()
+            w.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowTransparentForInput)
+            w.setAttribute(Qt.WA_ShowWithoutActivating, True)
+            w.setStyleSheet("background: #000000;")
+            self._matte_wins.append(w)
+        fx, fy, fw, fh = self._sub_geom
+        for w, y, n in zip(self._matte_wins, (fy, fy + fh - bars[1]), bars):
+            w.setGeometry(fx, y, fw, max(1, n))
+            w.setVisible(n > 0)
+        if self._sub_win is not None and self._sub_win.isVisible():
+            self._sub_win.raise_()
 
     def hide(self):
         if self._timer is not None:
             self._timer.stop()
-        for w in [self._bar, self._win, self._sub_win, *getattr(self, "_handles", [])]:
+        for w in [self._bar, self._win, self._sub_win, *self._matte_wins, *getattr(self, "_handles", [])]:
             if w is not None:
                 try:
                     w.close()
@@ -721,6 +749,7 @@ class RecordingBorder:
         self._bar = None
         self._win = None
         self._sub_win = None
+        self._matte_wins = []
         self._sub_geom = None
         # Giữ nguyên lựa chọn CC và cỡ chữ: show() gọi hide() trước, đặt lại ở đây thì bấm Quay là mất cài đặt.
         self._sub_last_text = ""

@@ -259,6 +259,11 @@ class LayerTracks:
         if path:
             self._add(self.ov_strip, {"path": path, "name": Path(path).name})
 
+    def put_text(self, text: str, start: float, end: float):
+        self.main._push_history()
+        self.tx_strip.clips.append({"text": text, "start": start, "end": end})
+        self.select(self.tx_strip, len(self.tx_strip.clips) - 1)
+
     def add_text(self):
         txt, ok = QInputDialog.getMultiLineText(self.parent, "Thêm chữ", "Nội dung chữ:")
         if ok and txt.strip():
@@ -272,6 +277,7 @@ class LayerTracks:
             if hasattr(self, "_stage_mgr"):
                 self._stage_mgr.refresh(c)
             self._update()
+            self.main._changed()
 
     def delete_selected(self) -> bool:
         if self.cue_strip is not None and (q := self.cue_strip.current()) is not None:
