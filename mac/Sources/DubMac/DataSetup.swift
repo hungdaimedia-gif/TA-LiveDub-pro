@@ -182,7 +182,7 @@ final class SetupManager: ObservableObject {
         }
         // Thư mục trống hoặc đã là thư mục dữ liệu → dùng luôn; còn lại tạo thư mục con riêng cho gọn.
         let empty = ((try? fm.contentsOfDirectory(atPath: picked.path)) ?? []).filter { !$0.hasPrefix(".") }.isEmpty
-        let target = (empty || DataLocation.looksLikeData(picked)) ? picked : picked.appendingPathComponent("TA-LiveDub Data")
+        let target = (empty || DataLocation.looksLikeData(picked)) ? picked : picked.appendingPathComponent("HDS-Play Data")
         try? fm.createDirectory(at: target, withIntermediateDirectories: true)
         DataLocation.set(target)
         root = target

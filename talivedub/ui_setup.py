@@ -200,7 +200,7 @@ class SetupDialog(QDialog):
         p = Path(picked)
         empty = not any(x for x in p.iterdir() if not x.name.startswith(".")) if p.exists() else True
         looks = (p / "tts").exists() or (p / "models").exists()
-        target = p if (empty or looks) else p / "TA-LiveDub Data"
+        target = p if (empty or looks) else p / "HDS-Play Data"
         target.mkdir(parents=True, exist_ok=True)
         self.data = target
         self.manager = self._new_manager()

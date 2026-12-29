@@ -47,6 +47,30 @@ def model_path(roots: list[Path], key: str) -> Path | None:
     return None
 
 
+def _pick_discrete_device(exe: Path) -> str | None:
+    """Ưu tiên GPU rời (NVIDIA/AMD) thay vì iGPU (Intel UHD) khi llama.cpp liệt kê nhiều thiết bị Vulkan."""
+    try:
+        out = subprocess.check_output(
+            [str(exe), "--list-devices"],
+            cwd=str(exe.parent), stderr=subprocess.STDOUT, timeout=5,
+            creationflags=NO_WINDOW,
+        ).decode("utf-8", "replace")
+    except Exception:   # noqa: BLE001
+        return None
+    nvidia = amd = None
+    for line in out.splitlines():
+        s = line.strip()
+        if ":" not in s or not s.lower().startswith("vulkan"):
+            continue
+        dev, desc = s.split(":", 1)
+        low = desc.lower()
+        if "nvidia" in low or "geforce" in low or "rtx" in low or "gtx" in low:
+            nvidia = nvidia or dev.strip()
+        elif "amd" in low or "radeon" in low:
+            amd = amd or dev.strip()
+    return nvidia or amd
+
+
 def is_installed(roots, key) -> bool:
     return bool(llama_binary(roots) and model_path(roots, key))
 
@@ -111,13 +135,17 @@ class LlamaServer:
                     raise RuntimeError(f"Cổng {self.port} đang bị chương trình khác chiếm. Thoát chương trình đó rồi thử lại.")
             log_dir.mkdir(parents=True, exist_ok=True)
             fh = open(log_dir / "llama-server.log", "wb")
+            cmd = [str(exe), "-m", str(model), "--host", "127.0.0.1", "--port", str(self.port),
+                   "-ngl", "99", "-c", "8192", "--parallel", "2", "--alias", "local"]
+            dev = _pick_discrete_device(exe)
+            if dev:
+                cmd += ["--device", dev]
             self.proc = subprocess.Popen(
-                [str(exe), "-m", str(model), "--host", "127.0.0.1", "--port", str(self.port),
-                 "-ngl", "99", "-c", "8192", "--alias", "local"],
+                cmd,
                 cwd=str(exe.parent), stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 creationflags=NO_WINDOW)
             (log_dir / "llama-server.pid").write_text(str(self.proc.pid))
-            log(f"llama: bật {title} (pid {self.proc.pid})")
+            log(f"llama: bật {title} (pid {self.proc.pid}, dev={dev or 'auto'}, parallel=2)")
             deadline = time.time() + timeout
             while time.time() < deadline:
                 if self.healthy():

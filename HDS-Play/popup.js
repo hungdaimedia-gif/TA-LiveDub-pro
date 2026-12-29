@@ -1,4 +1,4 @@
-// TA-LiveDub — popup của extension.
+// HDS-Play — popup của extension.
 const $ = (id) => document.getElementById(id);
 let tabId = null;
 let dubbing = false;
@@ -27,6 +27,7 @@ async function refresh() {
   $('langRow').classList.toggle('hidden', !s.onYouTube || s.onFacebook);
   $('auto').checked = s.autoDub !== false;
   $('panel').checked = s.showPanel !== false;
+  $('subs').checked = s.showSubs !== false;
   showProgress(s.dubbing ? s.progress : null);
   $('dub').disabled = !(s.online && s.paired);
   dubbing = s.dubbing;
@@ -61,7 +62,7 @@ async function refresh() {
 }
 
 $('pair').addEventListener('click', async () => {
-  $('status').textContent = 'Hãy bấm "Cho phép" trong app TA-LiveDub…';
+  $('status').textContent = 'Hãy bấm "Cho phép" trong app HDS-Play…';
   const r = await ask({ type: 'pair' });
   $('status').textContent = r.ok ? 'Ghép đôi xong.' : r.text;
   refresh();
@@ -103,6 +104,7 @@ function showProgress(p) {
 
 $('auto').addEventListener('change', () => ask({ type: 'autoDub', value: $('auto').checked }));
 $('panel').addEventListener('change', () => ask({ type: 'showPanel', value: $('panel').checked }));
+$('subs').addEventListener('change', () => ask({ type: 'showSubs', value: $('subs').checked }));
 
 $('duck').addEventListener('input', () => { $('duckVal').textContent = `${$('duck').value}%`; });
 $('duck').addEventListener('change', () => ask({ type: 'duckVolume', value: Number($('duck').value) / 100 }));

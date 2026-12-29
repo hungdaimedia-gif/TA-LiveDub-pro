@@ -1,10 +1,14 @@
-"""Cài đặt người dùng: JSON trong %APPDATA%\\TA-LiveDub, API key / token trong Windows Credential Manager.
+"""Cài đặt người dùng: JSON trong %APPDATA%\\HDS-Play, API key / token trong Windows Credential Manager.
+
+Bản 3.1 đổi tên app TA-LiveDub → HDS-Play: lần đầu chạy, cài đặt, cache và API key của TA-LiveDub được
+chép sang tên mới (bản cũ giữ nguyên để quay lại được). Thư mục dữ liệu đã chọn (model, giọng) không đổi chỗ.
 
 Thư mục dữ liệu (model, giọng đọc): của riêng LiveDub (chọn ở trang Cài đặt model); nếu máy đã cài TA-LiveSub
 thì dùng chung model / giọng của nó (chỉ đọc, không ghi vào).
 """
 import json
 import os
+import shutil
 import sys
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -12,27 +16,62 @@ from pathlib import Path
 from .models import API_PROVIDERS, LOCAL_MODELS, PROMPT_VERSION
 
 IS_WINDOWS = sys.platform == "win32"
-KEYRING = "TA-LiveDub"
+KEYRING = "HDS-Play"
+OLD_KEYRING = "TA-LiveDub"   # trước bản 3.1
+APP_DIR = "HDS-Play"
+OLD_APP_DIR = "TA-LiveDub"
+
+
+def portable_home() -> Path | None:
+    """Bản gói gọn (HDSPLAY_HOME do "Chay HDS-Play.cmd" đặt): config\\, cache\\, data\\ đều nằm trong thư mục này."""
+    h = os.environ.get("HDSPLAY_HOME", "").strip()
+    return Path(h) if h else None
 
 
 def config_dir() -> Path:
+    if (h := portable_home()) is not None:
+        d = h / "config"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
     base = os.environ.get("APPDATA") if IS_WINDOWS else None
-    d = Path(base) / "TA-LiveDub" if base else Path.home() / ".talivedub"
+    d = Path(base) / APP_DIR if base else Path.home() / ".hdsplay"
+    old = Path(base) / OLD_APP_DIR if base else Path.home() / ".talivedub"
+    if not d.exists() and old.is_dir():
+        try:
+            shutil.copytree(old, d, ignore=shutil.ignore_patterns("cache"))
+        except OSError:
+            pass
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def cache_dir() -> Path:
+    if (h := portable_home()) is not None:
+        d = h / "cache"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
     base = os.environ.get("LOCALAPPDATA") if IS_WINDOWS else None
-    d = Path(base) / "TA-LiveDub" / "cache" if base else Path.home() / ".talivedub" / "cache"
+    d = Path(base) / APP_DIR / "cache" if base else Path.home() / ".hdsplay" / "cache"
+    old = Path(base) / OLD_APP_DIR / "cache" if base else Path.home() / ".talivedub" / "cache"
+    if not d.exists() and old.is_dir():
+        try:
+            d.parent.mkdir(parents=True, exist_ok=True)
+            # Cache bản dịch: chép để bản cũ vẫn dùng được. Bỏ file pid của llama-server: pid cũ có thể đã thuộc
+            # chương trình khác, app sẽ tắt nhầm nó.
+            shutil.copytree(old, d, ignore=shutil.ignore_patterns("llama-server.pid"))
+        except OSError:
+            pass
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def default_data_dir() -> Path:
-    if env := os.environ.get("LIVEDUB_DATA"):
+    if env := os.environ.get("HDSPLAY_DATA") or os.environ.get("LIVEDUB_DATA"):
         return Path(env)
-    return Path.home() / "TA-LiveDub Data"
+    if (h := portable_home()) is not None:
+        return h / "data"
+    new, old = Path.home() / "HDS-Play Data", Path.home() / "TA-LiveDub Data"
+    return old if (old.exists() and not new.exists()) else new
 
 
 def livesub_data_dir() -> Path | None:
@@ -57,6 +96,8 @@ class Settings:
     language: str = "en"
     names: str = ""
     live_filter: bool = False
+    translate_full: bool = True        # dịch xong đoạn sắp xem rồi thì dịch nốt cả video (lưu đủ bản dịch + .srt)
+    restart_on_reopen: bool = True     # mở lại video đã có bản dịch → tua về câu nói đầu, đọc lại từ đầu
     api_provider: str = "anthropic"
     api_base_url: str = API_PROVIDERS["anthropic"][1]
     api_model: str = API_PROVIDERS["anthropic"][2]
@@ -67,8 +108,12 @@ class Settings:
     vieneu_voice: str = "Thiện Minh"
     windows_voice: str = ""
     speed: float = 1.0
+    en_native: bool = True             # VieNeu tự đọc từ tiếng Anh; tắt = đổi hết sang âm Việt như Piper
     volume: float = 1.0
     duck_volume: float = 0.15          # âm lượng video gốc khi đang đọc
+    duck_always: bool = False          # giữ video gốc ở mức đó suốt lúc lồng tiếng, không trả to giữa các câu
+    sub_style: str = "capcut"          # kiểu phụ đề (sub_style.STYLES) | "tat" = xuất dạng phụ đề bật / tắt được
+    sub_size: str = "vua"              # nho | vua | lon
     overflow: str = "trim"
     bridge_ext_id: str = ""            # extension Chrome đã ghép đôi
     setup_prompted: bool = False
@@ -90,7 +135,7 @@ class Settings:
                     setattr(s, k, v)
         except (OSError, ValueError):
             pass
-        if os.environ.get("LIVEDUB_DATA") or not s.data_dir:
+        if os.environ.get("HDSPLAY_DATA") or os.environ.get("LIVEDUB_DATA") or portable_home() or not s.data_dir:
             s.data_dir = str(default_data_dir())
         s.data_dir = str(Path(s.data_dir).expanduser().resolve())
         if s.local_model not in LOCAL_MODELS:
@@ -142,7 +187,12 @@ class Settings:
     def secret(name: str) -> str:
         try:
             import keyring
-            return keyring.get_password(KEYRING, name) or ""
+            v = keyring.get_password(KEYRING, name)
+            if v is None:   # chưa có dưới tên mới: lấy của TA-LiveDub rồi chép sang
+                v = keyring.get_password(OLD_KEYRING, name)
+                if v:
+                    keyring.set_password(KEYRING, name, v)
+            return v or ""
         except Exception:   # noqa: BLE001
             return ""
 

@@ -164,10 +164,10 @@ final class BridgeServer: ObservableObject {
         let origin = req.headers["origin"]
         // Chỉ extension Chrome mới được nói chuyện (trang web thường bị chặn).
         if let o = origin, !o.hasPrefix("chrome-extension://") {
-            respond(conn, 403, ["error": "Chỉ extension TA-LiveDub được kết nối"], origin: nil); return
+            respond(conn, 403, ["error": "Chỉ extension HDS-Play được kết nối"], origin: nil); return
         }
         if origin == nil, req.method != "GET" {
-            respond(conn, 403, ["error": "Chỉ extension TA-LiveDub được kết nối"], origin: nil); return
+            respond(conn, 403, ["error": "Chỉ extension HDS-Play được kết nối"], origin: nil); return
         }
         let o = origin ?? ""
         if req.method == "OPTIONS" { respond(conn, 204, [:], origin: o); return }
@@ -176,7 +176,7 @@ final class BridgeServer: ObservableObject {
         case ("GET", "/v1/hello"):
             DispatchQueue.main.async {
                 var info = self.helloInfo()
-                info["app"] = "TA-LiveDub"
+                info["app"] = "HDS-Play"
                 info["paired"] = self.originOK(req) && self.token != nil && req.headers["x-dub-token"] == self.token
                 self.queue.async { self.respond(conn, 200, info, origin: o) }
             }
@@ -264,7 +264,7 @@ final class BridgeServer: ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = "Cho phép extension kết nối?"
-        a.informativeText = "Extension Chrome \"TA-LiveDub Companion\" (mã \(ext)) muốn gửi phụ đề video sang app để lồng tiếng.\n\nChỉ đồng ý nếu bạn vừa bấm \"Ghép đôi\" trong extension."
+        a.informativeText = "Extension Chrome \"HDS-Play\" (mã \(ext)) muốn gửi phụ đề video sang app để lồng tiếng.\n\nChỉ đồng ý nếu bạn vừa bấm \"Ghép đôi\" trong extension."
         a.addButton(withTitle: "Cho phép")
         a.addButton(withTitle: "Không")
         return a.runModal() == .alertFirstButtonReturn

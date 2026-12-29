@@ -61,7 +61,7 @@ final class DubController: ObservableObject {
     // Máy ngoài (TA-LiveSub Server).
     let link = RemoteLinkState()
     let remoteSession = RemoteSession(
-        app: "TA-LiveDub", version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")
+        app: "HDS-Play", version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")
     private(set) lazy var remoteSynth = RemoteSynth(session: remoteSession)
     private var linkSig = ""
     /// Lượt dịch đang chạy dùng bộ dịch máy ngoài (không phải dịch tạm trên máy này).
@@ -460,7 +460,7 @@ final class DubController: ObservableObject {
         }
         guard session.supportsChat else {
             throw TranslatorError.server("TA-LiveSub Server trên máy ngoài là bản \(session.serverVersion.isEmpty ? "cũ" : session.serverVersion): "
-                                         + "cài bản 1.2 trở lên để TA-LiveDub dịch được.")
+                                         + "cài bản 1.2 trở lên để HDS-Play dịch được.")
         }
         translatingRemote = true
         status = "Đang dịch trên máy ngoài…"
@@ -724,7 +724,7 @@ final class DubController: ObservableObject {
             text = "● Đã kết nối \(hostName) (\(s.remoteHost))\(ping)\nDịch: \(name)\(state.isEmpty ? "" : " · " + state)\nGiọng: \(voices)"
             tone = "ok"
             if !session.supportsChat {
-                text += "\n⚠ Server bản \(session.serverVersion.isEmpty ? "cũ" : session.serverVersion): cài TA-LiveSub Server 1.2 trở lên trên máy đó để TA-LiveDub dịch được."
+                text += "\n⚠ Server bản \(session.serverVersion.isEmpty ? "cũ" : session.serverVersion): cài TA-LiveSub Server 1.2 trở lên trên máy đó để HDS-Play dịch được."
                 tone = "warn"
             }
         } else if !session.lastError.isEmpty {

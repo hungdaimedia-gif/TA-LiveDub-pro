@@ -276,7 +276,7 @@ struct IntroView: View {
                 .shadow(color: Theme.gold.opacity(glow ? 0.35 : 0), radius: 50)
 
                 VStack(spacing: 8) {
-                    Text("TA-LiveDub")
+                    Text("HDS-Play")
                         .font(.system(size: 58, weight: .light)).kerning(-1)
                         .foregroundStyle(Theme.accent)
                         .shadow(color: .white.opacity(0.35), radius: 14)

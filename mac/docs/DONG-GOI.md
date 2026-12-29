@@ -1,15 +1,15 @@
-# TA-LiveDub — Đóng gói và cài trên máy khác
+# HDS-Play — Đóng gói và cài trên máy khác
 
 ## Tạo file cài
 ```
 tools/make_icon.sh   # chỉ khi đổi logo: vẽ Resources/AppIcon.png, .icns và biểu tượng extension
-tools/make_dmg.sh    # → dist/TA-LiveDub-<phiên bản>.dmg (~1 MB, không kèm model)
+tools/make_dmg.sh    # → dist/HDS-Play-<phiên bản>.dmg (~1 MB, không kèm model)
 ```
-Trong DMG: `TA-LiveDub.app`, lối tắt `Applications`, `Đọc trước khi cài.txt` (cách cài app, chọn model, cài extension).
+Trong DMG: `HDS-Play.app`, lối tắt `Applications`, `Đọc trước khi cài.txt` (cách cài app, chọn model, cài extension).
 App chứa sẵn `Resources/tts/*.py` (script giọng đọc) và `Resources/extension/`.
 
 ## Thư mục dữ liệu
-- Thư mục riêng của LiveDub: mặc định `~/TA-LiveDub Data` (đổi trong trang cài đặt). Trình cài chỉ ghi vào đây:
+- Thư mục riêng của LiveDub: mặc định `~/HDS-Play Data` (đổi trong trang cài đặt). Trình cài chỉ ghi vào đây:
   `runtime/llama`, `runtime/python`, `tts/`, `models/llm/*.gguf`, `models/piper`, `models/hf`, `Extension Chrome/`.
 - Máy đã có TA-LiveSub: tìm thư mục dữ liệu của TA-LiveSub (cài đặt đã lưu của TA-LiveSub → `Desktop/CLOUDE THƯ MỤC LÀM VIỆC/LiveSub/data`
   → `~/TA-LiveSub Data`) và **chỉ đọc**: Python, Piper, VieNeu, llama-server, Gemma 3 4B có sẵn thì dùng chung, không tải lại.

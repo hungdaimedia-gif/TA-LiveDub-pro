@@ -45,7 +45,7 @@ struct SettingsColumn: View {
             HStack(spacing: 12) {
                 LogoMark(size: 38).shadow(color: .white.opacity(0.3), radius: 8)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("TA-LIVEDUB").font(.system(size: 11, weight: .medium)).kerning(5).foregroundStyle(Theme.gold)
+                    Text("HDS-PLAY").font(.system(size: 11, weight: .medium)).kerning(5).foregroundStyle(Theme.gold)
                     Text("Cài đặt").font(Theme.heading(28)).foregroundStyle(.white)
                 }
             }
@@ -465,7 +465,7 @@ struct EmptyHint: View {
         VStack(spacing: 14) {
             LogoMark(size: 70).opacity(0.85)
             Text("Mở video YouTube trong Chrome").font(Theme.heading(18)).foregroundStyle(.white)
-            Text("Bấm biểu tượng TA-LiveDub trên thanh Chrome → \"Lồng tiếng video này\".\nApp tự dịch và đọc giọng Việt theo video.")
+            Text("Bấm biểu tượng HDS-Play trên thanh Chrome → \"Lồng tiếng video này\".\nApp tự dịch và đọc giọng Việt theo video.")
                 .multilineTextAlignment(.center).font(.system(size: 13)).foregroundStyle(Theme.text2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -626,7 +626,7 @@ struct ExtensionSection: View {
                             }
                         }
                         Text("   Bấm \"Load unpacked\" → nhấn ⌘⇧G → dán (⌘V) → Enter → bấm \"Select\".")
-                        Text("4. Ghim biểu tượng TA-LiveDub trên thanh Chrome (hình mảnh ghép), bấm vào nó → \"Ghép đôi với app\" → app hỏi thì bấm Cho phép.")
+                        Text("4. Ghim biểu tượng HDS-Play trên thanh Chrome (hình mảnh ghép), bấm vào nó → \"Ghép đôi với app\" → app hỏi thì bấm Cho phép.")
                         if let chromeMissing { Text(chromeMissing).foregroundStyle(.red) }
                     }
                     .font(.caption)

@@ -1,12 +1,12 @@
-"""Gom giấy phép vào dist\\TA-LiveDub\\_internal\\licenses (build.bat gọi ngay sau PyInstaller, trước Inno Setup).
+"""Gom giấy phép vào dist\\HDS-Play\\_internal\\licenses (build.bat gọi ngay sau PyInstaller, trước Inno Setup).
 
-- LICENSE của TA-LiveDub + THIRD_PARTY_NOTICES.md
+- LICENSE của HDS-Play + THIRD_PARTY_NOTICES.md
 - licenses\\*.txt: toàn văn LGPL-3.0, GPL-3.0, Apache-2.0
 - Giấy phép của Python (bản trong tools\\python)
 - Mọi file LICENSE / COPYING / NOTICE của từng thư viện Python THẬT SỰ nằm trong app đã đóng gói (kể cả giấy
   phép của các thư viện C/C++ mà gói đã gói sẵn, ví dụ numpy, sounddevice)
 
-Chạy: .venv-build\\Scripts\\python.exe scripts\\collect_licenses.py [thư mục app, mặc định dist\\TA-LiveDub]
+Chạy: .venv-build\\Scripts\\python.exe scripts\\collect_licenses.py [thư mục app, mặc định dist\\HDS-Play]
 """
 import importlib.metadata as md
 import os
@@ -17,8 +17,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "dist" / "TA-LiveDub"
-EXE = APP / f"{APP.name}.exe"   # dist\TA-LiveDub\TA-LiveDub.exe
+APP = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "dist" / "HDS-Play"
+EXE = APP / f"{APP.name}.exe"   # dist\HDS-Play\HDS-Play.exe
 INTERNAL = APP / "_internal"
 OUT = INTERNAL / "licenses"
 PATTERN = re.compile(r"(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT)", re.I)
@@ -29,7 +29,7 @@ def norm(name: str) -> str:
 
 
 def bundled_distributions() -> list:
-    """Gói Python nằm trong app: đọc danh sách module trong TA-LiveDub.exe (PYZ) + các mục trong _internal."""
+    """Gói Python nằm trong app: đọc danh sách module trong HDS-Play.exe (PYZ) + các mục trong _internal."""
     from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
     car = CArchiveReader(str(EXE))
     pyz_name = next(n for n in car.toc if n.endswith(".pyz"))
@@ -93,9 +93,9 @@ def main():
             index.append(f"{name} {dist.version} — {license_name(dist)} (gói không kèm file giấy phép)")
 
     (OUT / "README.txt").write_text(
-        "Giấy phép của TA-LiveDub và các thành phần bên thứ ba\n"
+        "Giấy phép của HDS-Play và các thành phần bên thứ ba\n"
         "======================================================\n\n"
-        "LICENSE.txt              Giấy phép MIT của TA-LiveDub\n"
+        "LICENSE.txt              Giấy phép MIT của HDS-Play\n"
         "THIRD_PARTY_NOTICES.md   Danh sách thư viện, model, giọng đọc và giấy phép (ghi công)\n"
         "texts\\                   Toàn văn LGPL-3.0, GPL-3.0, Apache-2.0\n"
         "python\\                  Giấy phép của Python\n"

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build TA-LiveDub.app (chỉ cần Command Line Tools, không cần Xcode). Chép từ build_app.sh của LiveSub.
+# Build HDS-Play.app (chỉ cần Command Line Tools, không cần Xcode). Chép từ build_app.sh của LiveSub.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -17,7 +17,7 @@ YAML
   OVERLAY_FLAGS=(-vfsoverlay build-support/overlay.yaml -Xcc -ivfsoverlay -Xcc build-support/overlay.yaml)
 fi
 
-APP=build/TA-LiveDub.app
+APP=build/HDS-Play.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
@@ -33,7 +33,7 @@ cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # Script giọng đọc (trình cài chép ra thư mục dữ liệu) và extension Chrome (app chép ra thư mục dữ liệu để Chrome nạp).
 mkdir -p "$APP/Contents/Resources/tts"
 cp Resources/tts/piper_server.py Resources/tts/vieneu_server.py "$APP/Contents/Resources/tts/"
-cp -R extension "$APP/Contents/Resources/extension"
+cp -R ../HDS-Play "$APP/Contents/Resources/extension"   # extension HDS-Play (thư mục gốc repo)
 # Ký với "designated requirement" cố định theo bundle id, để macOS nhớ quyền qua các lần build lại.
 codesign --force --sign - --identifier local.livedub.translator \
   -r='designated => identifier "local.livedub.translator"' "$APP" >/dev/null

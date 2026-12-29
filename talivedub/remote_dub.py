@@ -1,6 +1,6 @@
 """Chế độ "Máy ngoài" (bản 3.0): dịch và tạo giọng trên TA-LiveSub Server ở máy khác trong mạng nhà.
 
-TA-LiveDub không cần server riêng: nối thẳng vào TA-LiveSub Server (bản 1.2 trở lên) đang chạy cho TA-LiveSub.
+HDS-Play không cần server riêng: nối thẳng vào TA-LiveSub Server (bản 1.2 trở lên) đang chạy cho TA-LiveSub.
 - RemoteLink: một kết nối luôn mở; mất kết nối thì tự nối lại vài giây một lần; đo thời gian phản hồi; hỏi lại
   thông tin server (bộ dịch đang dùng, giọng có sẵn) định kỳ. Port từ RemoteSession của TA-LiveSub.
 - RemoteTranslator: thay bộ dịch. BatchTranslator vẫn tự soạn lời dặn (lô 10 câu, giới hạn số chữ cho vừa khe,
@@ -115,7 +115,7 @@ class RemoteLink:
         if not host:
             raise remote.RemoteError("Chưa nhập địa chỉ máy ngoài")
         self.on_state("connecting", {})
-        c = remote.RemoteClient(host, app="TA-LiveDub", version=VERSION)
+        c = remote.RemoteClient(host, app="HDS-Play", version=VERSION)
         try:
             w = c.connect(timeout)
         except remote.RemoteError as e:
@@ -224,7 +224,7 @@ class RemoteTranslator(_Streaming):
             raise TranslatorError("Mất kết nối máy ngoài (TA-LiveSub Server)", net="refused")
         if not link.supports_chat:
             raise TranslatorError(f"TA-LiveSub Server trên máy ngoài là bản {link.server_version or 'cũ'}: "
-                                  "cần bản 1.2 trở lên để TA-LiveDub dịch được")
+                                  "cần bản 1.2 trở lên để HDS-Play dịch được")
         box = _TextReply()
         try:
             jid = link.submit(remote.chat_job(system, user, max_tokens, max_seconds), box)

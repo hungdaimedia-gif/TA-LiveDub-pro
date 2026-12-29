@@ -7,6 +7,9 @@ build/
 dist/
 Output/
 __pycache__/
+/cache/
+*.bak
+*.bak-*
 *.pyc
 
 # Model, giọng đọc, dữ liệu người dùng: không bao giờ đưa lên (app tự tải từ trang gốc)

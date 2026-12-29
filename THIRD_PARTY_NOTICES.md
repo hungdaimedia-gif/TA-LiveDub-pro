@@ -1,8 +1,8 @@
 # Giấy phép & ghi công (Third-party notices)
 
-**TA-LiveDub** là mã nguồn mở theo giấy phép **MIT**, Copyright (c) 2026 TA-LiveDub (xem file `LICENSE`).
-Giấy phép MIT áp dụng cho mã nguồn của TA-LiveDub trong kho này: bản Windows (thư mục gốc), bản Mac (`mac/`) và
-extension Chrome (`extension/`). Thư viện, model và giọng đọc của bên thứ ba vẫn theo giấy phép riêng của chúng,
+**HDS-Play** là mã nguồn mở theo giấy phép **MIT**, Copyright (c) 2026 HDS-Play (xem file `LICENSE`).
+Giấy phép MIT áp dụng cho mã nguồn của HDS-Play trong kho này: bản Windows (thư mục gốc), bản Mac (`mac/`) và
+extension Chrome (`HDS-Play/`). Thư viện, model và giọng đọc của bên thứ ba vẫn theo giấy phép riêng của chúng,
 liệt kê dưới đây. Toàn văn các giấy phép nằm trong thư mục `licenses` (trong thư mục cài app Windows:
 `_internal\licenses`).
 
@@ -54,7 +54,7 @@ Các model **không nằm trong file cài và không nằm trong kho mã này**.
 - Bộ mã hoá âm thanh: [OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano](https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano) — Apache-2.0.
 - Thư viện: [vieneu 3.8.5](https://pypi.org/project/vieneu/) — Apache-2.0, cùng các thư viện phụ thuộc
   (mỗi thư viện kèm giấy phép riêng trong môi trường cài).
-- TA-LiveDub không có chức năng nhân bản giọng. Đừng dùng VieNeu để nhân bản giọng người khác khi chưa được phép.
+- HDS-Play không có chức năng nhân bản giọng. Đừng dùng VieNeu để nhân bản giọng người khác khi chưa được phép.
 
 ### Python riêng cho giọng đọc
 - [CPython 3.12](https://www.python.org) (bản đóng gói của
@@ -76,7 +76,7 @@ Các model **không nằm trong file cài và không nằm trong kho mã này**.
 | Thành phần | Phiên bản | Giấy phép |
 |---|---|---|
 | [Python](https://www.python.org) (gồm OpenSSL, libffi, bzip2, xz, zlib…) | 3.12 | PSF-2.0 (OpenSSL: Apache-2.0) |
-| [Qt for Python — PySide6, shiboken6](https://www.qt.io/qt-for-python) (gồm Qt 6) | 6.12.0 | **LGPL-3.0** |
+| [Qt for Python — PySide6, shiboken6](https://www.qt.io/qt-for-python) (gồm Qt 6) | 6.12.1 | **LGPL-3.0** |
 | [NumPy](https://numpy.org) (gồm OpenBLAS) | 2.5.5 | BSD-3-Clause và các giấy phép đi kèm |
 | [python-sounddevice](https://github.com/spatialaudio/python-sounddevice) (gồm [PortAudio](http://www.portaudio.com)) | 0.5.6 | MIT |
 | cffi / pycparser | — | MIT-0 / BSD-3-Clause |
@@ -85,6 +85,7 @@ Các model **không nằm trong file cài và không nằm trong kho mã này**.
 | pywin32-ctypes | — | BSD-3-Clause |
 | Microsoft Visual C++ Runtime (`vcruntime140.dll`, `msvcp140.dll`) | — | Tệp được phép phân phối lại của Microsoft |
 | Trình đóng gói [PyInstaller](https://pyinstaller.org) (bootloader) | 6.22.3 | GPL-2.0 với ngoại lệ cho bootloader (không ràng buộc app) |
+| Font [Be Vietnam Pro](https://github.com/bettergui/BeVietnamPro) (`resources/fonts`, vẽ phụ đề) | — | SIL OFL 1.1 (kèm `OFL.txt`) |
 | Bộ cài [Inno Setup](https://jrsoftware.org/isinfo.php) | 6.7.4 | Inno Setup License |
 
 Danh sách đầy đủ và đúng phiên bản của từng gói nằm trong `_internal\licenses\README.txt` của app đã cài
@@ -98,10 +99,10 @@ phiên bản:
 
 | Thư viện | Phiên bản | File trong app | Mã nguồn |
 |---|---|---|---|
-| Qt | 6.12.0 | `_internal\PySide6\Qt6*.dll` | <https://download.qt.io/official_releases/qt/6.12/6.12.0/single/> (`qt-everywhere-src-6.12.0`) |
-| PySide6 / shiboken6 | 6.12.0 | `_internal\PySide6`, `_internal\shiboken6` | <https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/> (`pyside-setup-everywhere-src-6.12.0`) |
+| Qt | 6.12.1 | `_internal\PySide6\Qt6*.dll` | <https://download.qt.io/official_releases/qt/6.12/6.12.1/single/> (`qt-everywhere-src-6.12.1`) |
+| PySide6 / shiboken6 | 6.12.1 | `_internal\PySide6`, `_internal\shiboken6` | <https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/> (`pyside-setup-everywhere-src-6.12.1`) |
 
-Nếu các liên kết trên không còn, liên hệ qua mục Issues của kho mã TA-LiveDub trên GitHub để nhận bản mã nguồn
+Nếu các liên kết trên không còn, liên hệ qua mục Issues của kho mã HDS-Play trên GitHub để nhận bản mã nguồn
 tương ứng.
 
 ## 3. Bản Mac

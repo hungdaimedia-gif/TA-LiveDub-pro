@@ -206,7 +206,7 @@ class SetupManager:
         part = dest.with_name(dest.name + ".part")
         for attempt in range(4):
             have = part.stat().st_size if part.exists() else 0
-            req = urllib.request.Request(url, headers={"User-Agent": "TA-LiveDub",
+            req = urllib.request.Request(url, headers={"User-Agent": "HDS-Play",
                                                        **({"Range": f"bytes={have}-"} if have else {})})
             try:
                 with urllib.request.urlopen(req, timeout=30) as r:

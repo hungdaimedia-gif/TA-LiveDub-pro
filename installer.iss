@@ -1,20 +1,20 @@
-﻿; Inno Setup: tạo file cài đặt TA-LiveDub-Setup-<phiên bản>.exe từ dist\TA-LiveDub.
+﻿; Inno Setup: tạo file cài đặt HDS-Play-Setup-<phiên bản>.exe từ dist\HDS-Play.
 ; Chạy qua build.bat, không cần gọi tay.
-#define AppVersion "3.0.1"
+#define AppVersion "3.1.0"
 
 [Setup]
 AppId={{B3F7A2D4-1C6E-4F9A-8E25-6D0C9B7A4E52}
-AppName=TA-LiveDub
+AppName=HDS-Play
 AppVersion={#AppVersion}
-AppPublisher=TA-LiveDub
-DefaultDirName={localappdata}\Programs\TA-LiveDub
-DefaultGroupName=TA-LiveDub
+AppPublisher=HDS
+DefaultDirName={localappdata}\Programs\HDS-Play
+DefaultGroupName=HDS-Play
 PrivilegesRequired=lowest
 LicenseFile=installer-license.txt
 OutputDir=Output
-OutputBaseFilename=TA-LiveDub-Setup-{#AppVersion}
+OutputBaseFilename=HDS-Play-Setup-{#AppVersion}
 SetupIconFile=build\icon.ico
-UninstallDisplayIcon={app}\TA-LiveDub.exe
+UninstallDisplayIcon={app}\HDS-Play.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -35,16 +35,23 @@ Name: "models\gemma4E4B"; Description: "Gemma 4 E4B — 5,2 GB, dịch hay nhấ
 Name: "models\qwen35_4B"; Description: "Qwen3.5 4B — 3,0 GB, nhanh như Gemma 3 4B"; Flags: exclusive unchecked
 Name: "vieneu"; Description: "Tải thêm giọng VieNeu (tự nhiên nhất, ~1,5 GB, tốn máy hơn)"; GroupDescription: "Model và giọng đọc:"; Flags: unchecked
 
+[InstallDelete]
+; Nâng cấp từ TA-LiveDub (trước 3.1): bỏ file chạy và lối tắt mang tên cũ.
+Type: files; Name: "{app}\TA-LiveDub.exe"
+Type: files; Name: "{group}\TA-LiveDub.lnk"
+Type: files; Name: "{group}\Gỡ cài đặt TA-LiveDub.lnk"
+Type: files; Name: "{autodesktop}\TA-LiveDub.lnk"
+
 [Files]
-Source: "dist\TA-LiveDub\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\HDS-Play\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\TA-LiveDub"; Filename: "{app}\TA-LiveDub.exe"
-Name: "{group}\Gỡ cài đặt TA-LiveDub"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\TA-LiveDub"; Filename: "{app}\TA-LiveDub.exe"; Tasks: desktopicon
+Name: "{group}\HDS-Play"; Filename: "{app}\HDS-Play.exe"
+Name: "{group}\Gỡ cài đặt HDS-Play"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\HDS-Play"; Filename: "{app}\HDS-Play.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\TA-LiveDub.exe"; Parameters: "{code:InstallArgs}"; Description: "{code:RunText}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\HDS-Play.exe"; Parameters: "{code:InstallArgs}"; Description: "{code:RunText}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // Các mục cần tải, truyền cho app: --install-models model-gemma4B,piper[,vieneu]
@@ -65,9 +72,9 @@ end;
 
 function RunText(Param: String): String;
 begin
-  if InstallArgs('') <> '' then Result := 'Mở TA-LiveDub và bắt đầu tải model / giọng đọc'
-  else Result := 'Mở TA-LiveDub ngay';
+  if InstallArgs('') <> '' then Result := 'Mở HDS-Play và bắt đầu tải model / giọng đọc'
+  else Result := 'Mở HDS-Play ngay';
 end;
 
-// Gỡ cài đặt chỉ xoá app. Thư mục model/giọng đọc (TA-LiveDub Data) giữ nguyên để cài lại không phải tải lại;
+// Gỡ cài đặt chỉ xoá app. Thư mục model/giọng đọc (HDS-Play Data, hoặc thư mục dữ liệu của bản cũ) giữ nguyên để cài lại không phải tải lại;
 // muốn xoá hẳn thì tự xoá thư mục đó.

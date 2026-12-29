@@ -55,7 +55,7 @@ class BatchM4aExporter:
         # Chụp snapshot văn bản cần đọc ngay tại thời điểm bấm
         items: list[tuple[int, str]] = []
         for i, cue in enumerate(cues):
-            txt = (controller.display_text(cue) or cue.source or "").strip()
+            txt = (controller.speech_text(cue) or controller.display_text(cue) or cue.source or "").strip()
             if txt:
                 items.append((i, txt))
         if not items:

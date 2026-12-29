@@ -1,8 +1,8 @@
 @echo off
 rem ============================================================
-rem  Tao file cai dat TA-LiveDub cho Windows.
+rem  Tao file cai dat HDS-Play cho Windows.
 rem  Bam dup file nay. Lan dau can mang (tai ~250 MB cong cu), mat 5-15 phut.
-rem  Ket qua: Output\TA-LiveDub-Setup-3.0.1.exe
+rem  Ket qua: Output\HDS-Play-Setup-3.1.0.exe
 rem ============================================================
 setlocal
 chcp 65001 >nul
@@ -35,8 +35,8 @@ echo [3/5] Tao icon...
 
 echo.
 echo [4/5] Dong goi app (PyInstaller)...
-.venv-build\Scripts\python.exe -m PyInstaller --noconfirm --clean TA-LiveDub.spec || goto :fail
-rem Giay phep cua app + moi thu vien di kem -> dist\TA-LiveDub\_internal\licenses
+.venv-build\Scripts\python.exe -m PyInstaller --noconfirm --clean HDS-Play.spec || goto :fail
+rem Giay phep cua app + moi thu vien di kem -> dist\HDS-Play\_internal\licenses
 .venv-build\Scripts\python.exe scripts\collect_licenses.py || goto :fail
 
 echo.
@@ -51,7 +51,7 @@ tools\inno\ISCC.exe /Q installer.iss || goto :fail
 echo.
 echo ============================================================
 echo  XONG! File cai dat nam o:
-for %%f in (Output\TA-LiveDub-Setup-*.exe) do echo    %~dp0%%f
+for %%f in (Output\HDS-Play-Setup-*.exe) do echo    %~dp0%%f
 echo  Gui file .exe nay sang may Windows khac de cai nhu phan mem binh thuong.
 echo ============================================================
 start "" explorer "%~dp0Output"

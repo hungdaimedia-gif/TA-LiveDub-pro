@@ -1,10 +1,94 @@
 """Thành phần giao diện: công tắc gạt, nút phân đoạn, thẻ nhóm (chép từ TA-LiveSub bản Windows)."""
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Property, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt, Property, Signal
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
-                               QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLayout,
+                               QLabel, QPushButton, QSizePolicy, QSlider, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget)
 
 from . import theme
+
+
+class SeekSlider(QSlider):
+    """Thanh tua: bấm chỗ nào nhảy tới chỗ đó rồi kéo tiếp được (QSlider thường chỉ nhích một nấc)."""
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.maximum() > self.minimum():
+            opt = QStyleOptionSlider()
+            self.initStyleOption(opt)
+            handle = self.style().subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderHandle, self)
+            if not handle.contains(e.position().toPoint()):
+                room = max(1, self.width() - handle.width())
+                self.setValue(QStyle.sliderValueFromPosition(self.minimum(), self.maximum(),
+                                                             int(e.position().x() - handle.width() / 2), room))
+        super().mousePressEvent(e)
+
+
+class FlowLayout(QLayout):
+    """Xếp ngang, hết chỗ thì xuống dòng (cửa sổ hẹp: nút không bị co hay che nhau)."""
+
+    def __init__(self, parent=None, spacing: int = 8):
+        super().__init__(parent)
+        self._items = []
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(spacing)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return self._arrange(QRect(0, 0, w, 0), apply=False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._arrange(rect, apply=True)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for it in self._items:
+            if not it.isEmpty():
+                size = size.expandedTo(it.minimumSize())
+        return size
+
+    def _arrange(self, rect: QRect, apply: bool) -> int:
+        """Trả về chiều cao cần. Các món cùng dòng được canh giữa theo chiều dọc."""
+        gap = self.spacing()
+        rows, row, x = [], [], 0
+        for it in self._items:
+            if it.isEmpty():
+                continue
+            sz = it.sizeHint().expandedTo(it.minimumSize()).boundedTo(QSize(max(1, rect.width()), 1 << 20))
+            if row and x + sz.width() > rect.width():
+                rows.append(row)
+                row, x = [], 0
+            row.append((it, x, sz))
+            x += sz.width() + gap
+        if row:
+            rows.append(row)
+        y = rect.y()
+        for r in rows:
+            h = max(sz.height() for _, _, sz in r)
+            if apply:
+                for it, dx, sz in r:
+                    it.setGeometry(QRect(QPoint(rect.x() + dx, y + (h - sz.height()) // 2), sz))
+            y += h + gap
+        return max(0, y - gap - rect.y())
 
 
 # ======================================================================= iOS controls

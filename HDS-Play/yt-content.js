@@ -1,9 +1,10 @@
-// TA-LiveDub — content script (thế giới riêng của extension) trên YouTube.
+// HDS-Play — content script (thế giới riêng của extension) trên YouTube.
 // - Nhận phụ đề từ yt-hook.js, chuyển cho background.
 // - Gửi vị trí video ~4 lần/giây khi đang lồng tiếng.
 // - Làm theo lệnh của app: hạ / trả tiếng video gốc, dừng, phát, tua, đổi tốc độ.
 (() => {
   let port = null;
+  let retired = false;   // bản cũ sau khi extension cập nhật
   let dubbing = false;      // tab này đang lồng tiếng
   let want = '';            // ngôn ngữ phụ đề đã chọn ("en|manual")
   let videoId = '';
@@ -29,8 +30,12 @@
     if (dubbing) send({ type: 'resume', videoId }); // service worker khởi động lại
   }
 
+  // Extension vừa nạp lại (cập nhật) → script cũ trên trang này mất liên lạc: báo người dùng tải lại trang
+  const stale = () => { try { return !chrome.runtime || !chrome.runtime.id; } catch (_) { return true; } };
+
   function send(msg) {
-    try { if (port) port.postMessage(msg); } catch (_) {}
+    try { if (port) { port.postMessage(msg); return true; } } catch (_) {}
+    return false;
   }
 
   const video = () => document.querySelector('#movie_player video.html5-main-video') || document.querySelector('video');
@@ -64,6 +69,7 @@
       time: v.currentTime,
       // Đang tải (khựng) hoặc đang chạy quảng cáo thì coi như dừng.
       playing: !v.paused && !v.ended && v.readyState >= 3 && !isAd(),
+      adShowing: isAd(),
       rate: v.playbackRate,
       volume: v.volume,
     };
@@ -130,7 +136,7 @@
     // YouTube đặt lại đúng mức hạ tiếng cũ (không phải người dùng chọn) → bỏ qua, dùng mức bình thường đã biết.
     const stale = duckedLevel !== null && base !== null && Math.abs(cur - duckedLevel) <= 0.02 && Math.abs(base - duckedLevel) > 0.02;
     if (!stale) base = cur;
-    if (duck) { duckedLevel = clamp(base * duck.factor); ramp(duckedLevel, 120); }
+    if (duck) { duckedLevel = clamp(base * duck.factor); ramp(duckedLevel, 200); }
     else if (stale) ramp(base, 250);
     else expected = null;
   }
@@ -169,6 +175,7 @@
   }
 
   async function startDub(lang) {
+    if (stale()) { flash('Extension HDS-Play vừa được cập nhật: bấm F5 tải lại trang này rồi bấm Lồng tiếng lại.', 8000); return { ok: false, text: 'Extension HDS-Play vừa được cập nhật: bấm F5 tải lại trang này rồi bấm Lồng tiếng lại.' }; }
     if (lang !== undefined) want = lang;
     cancelAdWait();
     if (duck) unduck();
@@ -191,6 +198,7 @@
     sendState();
     uiUpdate();
     if (!payload.cues.length) flash(payload.note || 'Video không có phụ đề để lồng tiếng.');
+    else if (payload.note) flash(payload.note, 6000);   // vd. đã chuyển sang phụ đề tự động
     return { ok: true, cues: payload.cues.length, kind: payload.kind, lang: payload.lang, note: payload.note };
   }
 
@@ -202,13 +210,15 @@
     unduck();
     send({ type: 'gone', videoId });
     progress = null;
+    line = null;
+    renderLine();
     uiUpdate();
   }
 
   function unduck() {
     if (!duck) return;
     duck = null;
-    if (base !== null) ramp(base, 250);
+    if (base !== null) ramp(base, 600);   // trả tiếng gốc từ từ, không bật to đột ngột
   }
 
   function onCommand(m) {
@@ -221,7 +231,7 @@
         if (base === null || (!duck && !rampTimer && expected === null)) base = v.volume;
         duck = { factor: clamp(Number(m.volume)) };
         duckedLevel = clamp(base * duck.factor);
-        ramp(duckedLevel, 120);
+        ramp(duckedLevel, 200);
         break;
       }
       case 'unduck': unduck(); break;
@@ -243,9 +253,16 @@
         break;
       case 'stop':
         stopDub();
+        if (!m.reqId) autoTried = '';   // bị dừng vì tab khác lồng tiếng → quay lại tab này thì tự lồng tiếng lại
         send({ type: 'reply', reqId: m.reqId, result: { ok: true } });
         break;
       // Tiến trình từ app: nạp model / dịch / chuẩn bị giọng.
+      // Câu app bắt đầu / thôi đọc (text rỗng = đang im lặng).
+      case 'line':
+        if (m.videoId && m.videoId !== videoId) return;
+        line = m.text ? { index: m.index, text: m.text, source: m.source } : null;
+        renderLine();
+        break;
       case 'progress':
         if (m.phase === 'idle' || (m.videoId && m.videoId !== videoId)) return;
         progress = m;
@@ -280,6 +297,8 @@
   let progress = null;      // bản tin tiến trình mới nhất của app cho video này
   let autoDub = true;       // tự lồng tiếng khi mở video mới (bật / tắt trong popup)
   let showPanel = true;     // hiện khung tiến trình trên video (bật / tắt trong popup)
+  let showSubs = true;      // hiện câu tiếng Việt đang đọc trên video (bật / tắt trong popup)
+  let line = null;          // câu app đang đọc: { index, text, source }
   let autoTried = '';       // video đã thử tự lồng tiếng (không thử lại, kể cả khi người dùng bấm dừng)
   let flashText = '';
   let flashTimer = null;
@@ -324,6 +343,9 @@
   }
 
   const CSS = `
+  .livedub-cc{height:30px;margin:auto 2px;padding:0 9px;border-radius:7px;border:1px solid rgba(255,255,255,.35);
+    background:transparent;color:rgba(255,255,255,.6);font:700 12px/1 'Segoe UI',system-ui,sans-serif;cursor:pointer;align-self:center}
+  .livedub-cc.on{background:#f0a24a;border-color:#f0a24a;color:#111}
   .livedub-btn{display:inline-flex;align-items:center;gap:6px;height:30px;margin:auto 8px auto 4px;padding:0 13px 0 10px;
     border-radius:999px;border:1px solid rgba(255,255,255,.28);background:linear-gradient(180deg,rgba(48,48,54,.82),rgba(8,8,10,.72));
     backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);color:#f2f3f5;cursor:pointer;
@@ -354,9 +376,24 @@
   .livedub-panel .ld-fill.busy{width:35%!important;animation:ldbusy 1.2s ease-in-out infinite}
   @keyframes ldbusy{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
   .livedub-panel .ld-sub{margin-top:7px;font-size:11px;color:rgba(242,243,245,.55)}
+  .livedub-line{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);z-index:1999;max-width:82%;pointer-events:none;
+    padding:.35em .8em .4em;border-radius:12px;background:rgba(0,0,0,.82);border-left:3px solid #f0a24a;
+    color:#fff;font:500 clamp(15px,2.1vw,30px)/1.35 'Segoe UI',system-ui,sans-serif;text-align:center;
+    text-shadow:0 1px 3px rgba(0,0,0,.8);opacity:0;transition:opacity .18s ease;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+  .livedub-line.show{opacity:1}
+  .livedub-line .ld-src{display:block;margin-top:.2em;font-size:.58em;font-weight:400;color:rgba(242,243,245,.62)}
+  #movie_player.ytp-autohide .livedub-line{bottom:12px}
   `;
 
   function ensureUI() {
+    if (stale()) {   // extension vừa cập nhật: gỡ giao diện của bản cũ (một lần), bản mới (tự chèn lại) dựng lại
+      if (!retired) {
+        retired = true;
+        document.querySelectorAll('#movie_player .livedub-btn, #movie_player .livedub-cc, #movie_player .livedub-panel, #movie_player .livedub-line')
+          .forEach((n) => n.remove());
+      }
+      return;
+    }
     if (location.pathname !== '/watch') return;
     if (!document.getElementById('livedub-style')) {
       const st = document.createElement('style');
@@ -370,23 +407,51 @@
       const b = document.createElement('button');
       b.className = 'livedub-btn';
       b.type = 'button';
-      b.title = 'TA-LiveDub: lồng tiếng Việt video này';
+      b.title = 'HDS-Play: lồng tiếng Việt video này';
       b.append(logo(), el('span', 'ld-label', 'Lồng tiếng'), el('span', 'ld-line'));
       b.addEventListener('click', (e) => { e.stopPropagation(); onButton(); });
       right.insertBefore(b, right.firstChild);
       uiUpdate();
     }
+    if (right && !right.querySelector('.livedub-cc')) {
+      // Nút "VI": ẩn / hiện phụ đề tiếng Việt trên video (nhớ cho mọi trang, đồng bộ với công tắc trong popup)
+      const cc = document.createElement('button');
+      cc.className = 'livedub-cc' + (showSubs ? ' on' : '');
+      cc.type = 'button';
+      cc.textContent = 'VI';
+      cc.title = 'HDS-Play: ẩn / hiện phụ đề tiếng Việt';
+      cc.addEventListener('click', (e) => { e.stopPropagation(); chrome.storage.local.set({ showSubs: !showSubs }); });
+      const anchor = right.querySelector('.livedub-btn');
+      right.insertBefore(cc, anchor ? anchor.nextSibling : right.firstChild);
+    }
     if (player && !player.querySelector('.livedub-panel')) {
       const pnl = document.createElement('div');
       pnl.className = 'livedub-panel';
       const top = el('div', 'ld-top');
-      top.append(logo(), el('span', 'ld-brand', 'TA-LIVEDUB'), el('span', 'ld-pct'));
+      top.append(logo(), el('span', 'ld-brand', 'HDS-PLAY'), el('span', 'ld-pct'));
       const bar = el('div', 'ld-bar');
       bar.append(el('div', 'ld-fill'));
       pnl.append(top, el('div', 'ld-text'), bar, el('div', 'ld-sub'));
       player.appendChild(pnl);
       uiUpdate();
     }
+    if (player && !player.querySelector('.livedub-line')) {
+      const ln = el('div', 'livedub-line');
+      ln.append(el('span', 'ld-vi'), el('span', 'ld-src'));
+      player.appendChild(ln);
+      renderLine();
+    }
+  }
+
+  /** Khung câu đang đọc: chữ tiếng Việt to, câu gốc nhỏ bên dưới. */
+  function renderLine() {
+    const ln = document.querySelector('#movie_player .livedub-line');
+    if (!ln) return;
+    const on = showSubs && dubbing && !!line && !!line.text;
+    ln.classList.toggle('show', on);
+    if (!on) return;
+    ln.querySelector('.ld-vi').textContent = line.text;
+    ln.querySelector('.ld-src').textContent = line.source || '';
   }
 
   async function onButton() {
@@ -399,8 +464,8 @@
   async function begin(auto) {
     if (showPanel) flash(auto ? 'Tự động lồng tiếng video mới…' : 'Đang lấy phụ đề…', 0);
     const h = await askBg('hello');
-    if (!h || !h.online) { flash(auto ? '' : 'Chưa mở app TA-LiveDub trên máy.'); return; }
-    if (!h.paired) { flash('Chưa ghép đôi: bấm biểu tượng TA-LiveDub trên thanh Chrome → "Ghép đôi với app".'); return; }
+    if (!h || !h.online) { flash(auto ? '' : 'Chưa mở app HDS-Play trên máy.'); return; }
+    if (!h.paired) { flash('Chưa ghép đôi: bấm biểu tượng HDS-Play trên thanh Chrome → "Ghép đôi với app".'); return; }
     const r = await startDub();
     if (!r.ok) flash(r.text);
     else if (r.cues) flash('');
@@ -446,7 +511,7 @@
       b.classList.toggle('on', dubbing);
       b.querySelector('.ld-label').textContent = v.btn;
       b.querySelector('.ld-line').style.width = (v.pct !== null && v.pct >= 0 && !v.ready) ? `${v.pct}%` : '0';
-      b.title = dubbing ? 'TA-LiveDub: bấm để dừng lồng tiếng' : 'TA-LiveDub: lồng tiếng Việt video này';
+      b.title = dubbing ? 'HDS-Play: bấm để dừng lồng tiếng' : 'HDS-Play: lồng tiếng Việt video này';
     }
     const pnl = document.querySelector('#movie_player .livedub-panel');
     if (!pnl) return;
@@ -467,14 +532,21 @@
   }
 
   try {
-    chrome.storage.local.get(['autoDub', 'showPanel']).then((r) => {
+    chrome.storage.local.get(['autoDub', 'showPanel', 'showSubs']).then((r) => {
       autoDub = r.autoDub !== false;
       showPanel = r.showPanel !== false;
+      showSubs = r.showSubs !== false;
       uiUpdate();
       maybeAuto();
     });
     chrome.storage.onChanged.addListener((ch) => {
       if (ch.showPanel) { showPanel = ch.showPanel.newValue !== false; uiUpdate(); }
+      if (ch.showSubs) {
+        showSubs = ch.showSubs.newValue !== false;
+        document.querySelectorAll('#movie_player .livedub-cc').forEach((n) => n.classList.toggle('on', showSubs));
+        flash(showSubs ? 'Hiện phụ đề tiếng Việt' : 'Ẩn phụ đề tiếng Việt', 1500);
+        renderLine();
+      }
       if (ch.autoDub) { autoDub = ch.autoDub.newValue !== false; if (autoDub) { autoTried = ''; maybeAuto(); } }
     });
   } catch (_) {}

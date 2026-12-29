@@ -19,20 +19,19 @@ from pathlib import Path
 from .audio import SR, VoiceClip
 from .servers import NO_WINDOW
 
-_RULES_DIR = r"H:\HDS\apps\autovideoai\tools"
-if os.path.isdir(_RULES_DIR) and _RULES_DIR not in sys.path:
-    sys.path.insert(0, _RULES_DIR)
-try:
-    from tts_pronunciation_rules import normalize_for_tts as _base_normalize_for_tts
-except ImportError:
-    _base_normalize_for_tts = None
+from .pronounce import PRON
 
 
-def _normalize_tts_text(text: str) -> str:
-    s = _base_normalize_for_tts(text) if _base_normalize_for_tts else text
-    s = re.sub(r"\bClaude Code\b", "cờ lót Code", s)
-    s = re.sub(r"\bClaude\b", "cờ lót", s)
-    return s
+def _normalize_tts_text(text: str, native: bool = False) -> str:
+    """Câu đưa vào giọng đọc: từ tiếng Anh → phiên âm tiếng Việt (xem pronounce.py). Chữ trên màn hình giữ nguyên.
+    native: bộ đọc tự hiểu tiếng Anh (VieNeu) nên để nguyên từ tiếng Anh."""
+    return PRON.normalize_native(text) if native and PRON.native_on else PRON.normalize(text)
+
+
+def spoken_text(text: str, kind: str) -> str:
+    """Đúng những gì bộ đọc `kind` sẽ đọc, dạng người đọc được (bỏ thẻ nội bộ)."""
+    return re.sub(r"</?en>", "", _normalize_tts_text(text, kind == "vieneu"))
+
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -139,7 +138,7 @@ class _SynthBase:
         while True:
             text, done = self._q.get()
             try:
-                clip = self._make(_normalize_tts_text(text))
+                clip = self._make(_normalize_tts_text(text, getattr(self, "kind", "") == "vieneu"))
             except Exception:   # noqa: BLE001
                 clip = None
             try:

@@ -187,6 +187,19 @@ class _SenseVoiceWorker(_WhisperWorker):
     def __init__(self, py_exe: str, model_dir: str):
         super().__init__(py_exe)
         self.model_dir = model_dir
+        self.heard: dict[str, int] = {}     # số chữ đã nghe theo ngôn ngữ, trong video hiện tại
+
+    def transcribe(self, wav_path: Path, offset_sec: float = 0.0) -> list[dict]:
+        if str(wav_path) == "__RESET__":
+            self.heard.clear()
+        return self.drop_noise(super().transcribe(wav_path, offset_sec))
+
+    def drop_noise(self, segs: list[dict]) -> list[dict]:
+        """Nhạc / tiếng thở hay bị nghe thành một mẩu tiếng khác ("The.", "た？") giữa phim tiếng Trung → bỏ."""
+        for s in segs:
+            self.heard[s.get("lang") or ""] = self.heard.get(s.get("lang") or "", 0) + len(s["text"])
+        main = max(self.heard, key=self.heard.get, default="")
+        return [s for s in segs if (s.get("lang") or "") == main or len(s["text"]) > 5]
 
     def __enter__(self):
         env = dict(os.environ, PYTHONIOENCODING="utf-8")

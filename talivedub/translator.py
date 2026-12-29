@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 
 from .models import LANGUAGES
+from .guide import CHINESE_NAME_RULES, PINYIN_RULE, is_chinese, copies_example, reads_like_hv
 from .textutil import SKIP_TOKEN, is_skip, is_sound_tag, looks_hallucinated
 
 
@@ -86,7 +87,7 @@ def single_system(source: str, safe: bool) -> str:
         "If the text is not real dialogue or narration (random characters, HUD numbers, menu labels, garbled OCR), "
         f"output exactly {SKIP_TOKEN} and nothing else. Never invent lines and never continue the previous lines. "
         "Output ONLY the translation: no quotes, no notes, no explanations, no original text."
-    ) + (SAFE_RULES if safe else "")
+    ) + (CHINESE_NAME_RULES if source.startswith("zh") else PINYIN_RULE) + (SAFE_RULES if safe else "")
 
 
 def single_user(text: str, context, names) -> str:
@@ -305,7 +306,7 @@ def parse_numbered(raw: str, count: int) -> list[str] | None:
         n, text = int(g.group(1)), g.group(2).strip()
         for _ in range(3):   # model nhỏ đôi khi chép lại "[2.5s]", "N|" hoặc lặp số
             text = re.sub(r"^\[\d+(\.\d+)?s[^\]]*\]\s*", "", text)
-            text = re.sub(r"^(?:N|\d{1,3})\s*[|｜]\s*", "", text)
+            text = re.sub(r"^(?:N|\d{1,3})?\s*[|｜]\s*", "", text)
         if n in m:
             return None
         m[n] = text
@@ -337,13 +338,24 @@ def looks_shifted(lines, items, context) -> bool:
 class BatchTranslator:
     """items: [(câu gốc, số giây để đọc)] → [bản dịch | None (không phải lời thoại)]."""
 
-    def __init__(self, translator, source="en", names=(), safe=False):
+    def __init__(self, translator, source="en", names=(), safe=False, title="", glossary=None):
         self.t = translator
         self.source = source
         self.names = list(names)
         self.safe = safe
+        self.title = (title or "").strip()[:160]   # tên video: cho model biết đang dịch chủ đề gì
+        self.glossary = glossary                  # bảng thuật ngữ / tên nhân vật (data\\thuat_ngu.txt)
+        self._zh = False
+
+    def _source_of(self, texts) -> str:
+        """Chọn "Ngôn ngữ khác" mà câu toàn chữ Hán → nói thẳng với model là tiếng Trung, dịch chắc hơn."""
+        if self.source == "auto" and any(is_chinese(t) for t in texts):
+            return "zh-Hans"
+        return self.source
 
     def translate(self, items, context, cancel=None) -> list[str | None]:
+        # Câu trước mà dịch hỏng kiểu phiên âm thì đừng đưa làm mẫu: model sẽ bắt chước, hỏng dây chuyền cả đoạn.
+        context = [(o, t) for o, t in context if not reads_like_hv(o, t)]
         result = [None] * len(items)
         todo = [i for i, (text, _) in enumerate(items) if not is_sound_tag(text)]
         if todo:
@@ -355,7 +367,8 @@ class BatchTranslator:
     def _run(self, items, context, cancel):
         if len(items) == 1:
             return [self._single(items[0], context, cancel)]
-        raw = self.t.complete(self._system(), self._user(items, context),
+        self._zh = self._source_of([t for t, _ in items]).startswith("zh")
+        raw = self.t.complete(self._system(items), self._user(items, context),
                               min(3072, 64 + sum(len(t) * 3 + 24 for t, _ in items)), 90, cancel=cancel)
         lines = parse_numbered(raw, len(items))
         if lines is not None and not looks_shifted(lines, items, context):
@@ -367,21 +380,31 @@ class BatchTranslator:
         return a + b
 
     def _accept(self, line, item, context, cancel):
-        t = clean(line)
+        t = clean(re.sub(r"〔HV:[^〕]*〕", "", line))   # model lỡ chép lại gợi ý Hán-Việt
         if is_skip(t):
             return None
-        if not t or looks_hallucinated(item[0], t):
+        if not t or looks_hallucinated(item[0], t) or reads_like_hv(item[0], t) or copies_example(item[0], t):
             return self._single(item, context, cancel)
         return t
 
     def _single(self, item, context, cancel):
-        t = clean(self.t.translate(item[0], self.source, context, self.names, self.safe, cancel=cancel))
-        if not t or is_skip(t) or looks_hallucinated(item[0], t):
-            return None
-        return t
+        src = self._source_of([item[0]])
+        # Lần 2 bỏ ngữ cảnh. Vẫn chỉ ra phiên âm thì thà im lặng còn hơn đọc một câu vô nghĩa.
+        for ctx in (context, []):
+            t = clean(self.t.translate(item[0], src, ctx, self._names_for(item[0]), self.safe, cancel=cancel))
+            if not t or is_skip(t) or looks_hallucinated(item[0], t):
+                return None
+            if not reads_like_hv(item[0], t) and not copies_example(item[0], t):
+                return t
+        return None if reads_like_hv(item[0], t, sure=True) else t
 
-    def _system(self) -> str:
-        name = LANGUAGES.get(self.source, LANGUAGES["auto"])[1]
+    def _names_for(self, text: str) -> list[str]:
+        """Dịch từng câu cũng phải theo bảng tên / thuật ngữ như dịch theo lô."""
+        terms = self.glossary.match([text]) if self.glossary is not None else []
+        return self.names + [f"{a} → {b}" for a, b in terms]
+
+    def _system(self, items) -> str:
+        name = LANGUAGES.get(self._source_of([t for t, _ in items]), LANGUAGES["auto"])[1]
         return (
             "You are translating video subtitles into Vietnamese for a voice-over (dubbing). "
             f"The user sends numbered {name} subtitle lines like `1| [2.5s, max 9 words] text`: the seconds are how long "
@@ -398,7 +421,9 @@ class BatchTranslator:
             "Never merge, split or skip numbers. Never repeat the context lines. "
             f"If a line is not speech (music, sound effects, noise tags), write its number then `| {SKIP_TOKEN}`. "
             "Output ONLY the numbered lines: no notes, no original text, no seconds."
-        ) + (SAFE_RULES if self.safe else "")
+            + (f" The video is titled \"{self.title}\": use it to understand the topic and pick the right terms." if self.title else "")
+            + " If a Glossary is given, always use exactly those translations for those terms and names."
+        ) + (CHINESE_NAME_RULES if self._zh else PINYIN_RULE) + (SAFE_RULES if self.safe else "")
 
     def _user(self, items, context) -> str:
         s = ""
@@ -408,7 +433,13 @@ class BatchTranslator:
             s += "\n"
         if self.names:
             s += f"Names to keep exactly as written: {', '.join(self.names)}\n\n"
+        if self.glossary is not None:
+            terms = self.glossary.match([t for t, _ in items] + [o for o, _ in context[-CONTEXT_SIZE:]])
+            if terms:
+                s += "Glossary (use exactly):\n" + "".join(f"- {a} → {b}\n" for a, b in terms) + "\n"
         s += f"Translate these {len(items)} lines:\n"
         for i, (text, sec) in enumerate(items, 1):
-            s += f"{i}| [{max(0.5, sec):.1f}s, max {word_budget(sec)} words] {text.replace(chr(10), ' ')}\n"
+            line = text.replace(chr(10), ' ')
+            # Không kèm phiên âm Hán-Việt cả câu nữa: Gemma 4B chép luôn phần đó làm bản dịch.
+            s += f"{i}| [{max(0.5, sec):.1f}s, max {word_budget(sec)} words] {line}\n"
         return s

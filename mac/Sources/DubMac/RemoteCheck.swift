@@ -17,7 +17,7 @@ enum RemoteCheck {
                 guard let f = found.first(where: { $0.ip != "127.0.0.1" }) ?? found.first else { print("✗ không thấy server"); exit(1) }
                 host = f.ip
             }
-            let session = RemoteSession(app: "TA-LiveDub", version: "check")
+            let session = RemoteSession(app: "HDS-Play", version: "check")
             session.use(host)
             do { try session.connectNow(timeout: 4) } catch { print("✗ \(error.localizedDescription)"); exit(1) }
             print("đã kết nối \(session.serverHostName) · server \(session.serverVersion) · chat: \(session.supportsChat)")

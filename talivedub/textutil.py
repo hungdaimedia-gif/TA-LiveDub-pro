@@ -319,3 +319,56 @@ class WordFilter:
         out = re.sub(r"(^|[\n.!?…]\s*)[,;:]\s*", r"\1", out)
         out = re.sub(r"[ \t]{2,}", " ", out)
         return "\n".join(x.strip() for x in out.split("\n")).strip()
+
+
+_SENT_END = re.compile(r"(?<=[.!?。！？…])\s*")
+_COMMA = re.compile(r"(?<=[,，、;；:：])\s*")
+
+
+def split_long_cues(cues: list[tuple[float, float, str]], max_sentences: int = 1) -> list[tuple[float, float, str]]:
+    """Chia khung dài thành câu ngắn cỡ 3–4 giây lời nói, ở dấu chấm rồi tới dấu phẩy (bộ tách lời hay gộp cả đoạn dài
+    vào một khung). Khung dài thì giọng đọc trễ dần so với hình và chữ phủ kín màn hình. Thời gian chia theo độ dài chữ."""
+    out = []
+    for start, end, text in cues:
+        text = text.strip()
+        cjk = any(is_cjk_char(ch) for ch in text[:20])
+        limit = 17 if cjk else 75                  # ~ 3–4 giây lời nói
+        sents = [x for x in _SENT_END.split(text) if x.strip()]
+        groups, cur = [], []
+        for x in sents:
+            cur.append(x.strip())
+            if len(cur) >= max_sentences:
+                groups.append(cur)
+                cur = []
+        if cur:
+            groups.append(cur)
+        joiner = "" if cjk else " "
+        pieces = []
+        for g in groups:
+            t = joiner.join(g)
+            if len(t) <= limit:
+                pieces.append(t)
+                continue
+            buf = ""
+            for part in [y for y in _COMMA.split(t) if y.strip()]:
+                if buf and len(buf) + len(part) > limit:
+                    pieces.append(buf.strip())
+                    buf = ""
+                buf += part if cjk else (" " + part if buf else part)
+            if buf.strip():
+                pieces.append(buf.strip())
+        if len(pieces) <= 1:
+            out.append((start, end, text))
+            continue
+        total = sum(len(x) for x in pieces) or 1
+        t0 = start
+        for k, x in enumerate(pieces):
+            t1 = end if k == len(pieces) - 1 else t0 + (end - start) * len(x) / total
+            out.append((t0, max(t1, t0 + 0.3), x))
+            t0 = t1
+    return out
+
+
+def is_cjk_char(ch: str) -> bool:
+    o = ord(ch)
+    return 0x3040 <= o <= 0x30FF or 0x3400 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF

@@ -1,4 +1,4 @@
-# TA-LiveDub — Giai đoạn 1: khung app và giọng đọc
+# HDS-Play — Giai đoạn 1: khung app và giọng đọc
 
 Làm theo `LiveSub/docs/KIEN-TRUC-APP-LONG-TIENG.md` (mục 11, giai đoạn 1). Không sửa gì trong LiveSub.
 
@@ -6,10 +6,10 @@ Làm theo `LiveSub/docs/KIEN-TRUC-APP-LONG-TIENG.md` (mục 11, giai đoạn 1).
 
 | Lệnh | Kết quả |
 |---|---|
-| `./build_app.sh` | `build/TA-LiveDub.app` (một module `LiveDub`, `swiftc -O`, macOS 14, ký ad-hoc với bundle id `local.livedub.translator`) |
-| `open build/TA-LiveDub.app` | Mở app |
+| `./build_app.sh` | `build/HDS-Play.app` (một module `LiveDub`, `swiftc -O`, macOS 14, ký ad-hoc với bundle id `local.livedub.translator`) |
+| `open build/HDS-Play.app` | Mở app |
 | `tests/run_core_tests.sh` | Kiểm tra phần logic thuần (đọc phụ đề, đọc kết quả dịch theo lô, tốc độ đọc, cache) |
-| `build/TA-LiveDub.app/Contents/MacOS/LiveDub --selftest tests/mau-2-phut.srt` | Tự kiểm tra không giao diện: dịch → tổng hợp giọng → phát theo đồng hồ giả, đo lệch giờ bằng tiếng thật |
+| `build/HDS-Play.app/Contents/MacOS/LiveDub --selftest tests/mau-2-phut.srt` | Tự kiểm tra không giao diện: dịch → tổng hợp giọng → phát theo đồng hồ giả, đo lệch giờ bằng tiếng thật |
 
 Tuỳ chọn tự kiểm tra: `--engine piper|vieneu|apple`, `--tier fast|premium|api`, `--rate 1.5`, `--seek 30:60` (tới giây 30 thì tua tới 60), `--pause 75:3` (tới giây 75 dừng 3 s), `--until 45`.
 

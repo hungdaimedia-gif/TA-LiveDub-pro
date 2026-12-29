@@ -263,8 +263,13 @@ class ClipPlayer:
             return
         self._gain = float(v)
 
-    def play(self, clip: VoiceClip, rate: float, volume: float, on_done=None):
+    def play(self, clip: VoiceClip, rate: float, volume: float, on_done=None, last_seconds: float | None = None):
+        """last_seconds: chỉ phát chừng này giây cuối (đọc nốt câu bị dừng giữa chừng)."""
         data = clip.at_rate(rate)
+        if last_seconds is not None and int(last_seconds * SR) < len(data):
+            data = data[len(data) - max(1, int(last_seconds * SR)):].copy()
+            k = min(len(data), SR // 100)
+            data[:k] *= np.linspace(0, 1, k, dtype=np.float32)   # vào nhỏ dần 10 ms để không "tách"
         self.recorder.write_f32(data, volume)
         if self._rs_player is not None:
             arr = np.ascontiguousarray(data, dtype=np.float32)
@@ -293,6 +298,7 @@ class ClipPlayer:
             self.post(old)
 
     def stop(self, fade: float = 0.0):
+        self.recorder.cut(fade)
         if self._rs_player is not None:
             with self._lock:
                 self._rs_player.stop(float(fade))

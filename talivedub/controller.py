@@ -8,6 +8,7 @@ Luồng: mọi trạng thái sửa trên luồng giao diện. Dịch chạy trê
 luồng của bộ giọng; kết quả được đưa về luồng giao diện qua `self.post(fn)`.
 """
 import json
+import queue
 import re
 import threading
 import time
@@ -30,23 +31,57 @@ from .translator import (AnthropicTranslator, BATCH_SIZE, CONTEXT_SIZE, BatchTra
 from .remote_dub import RemoteLink, RemoteSynth, RemoteTranslator
 from .url_extract import (_segs_to_srt as _segs_srt, extract_srt_from_url, preload_whisper, sensevoice_dir,
                           stream_srt_from_url)
-from .voices import NeuralSynth, WindowsSynth
+from .voices import NeuralSynth, WindowsSynth, spoken_text
 from . import downloader
 from .pronounce import PRON
 from .guide import GLOSSARY
 
-_LOG_LOCK = threading.Lock()
+_LOG_FILE: queue.SimpleQueue = queue.SimpleQueue()
+_LOG_SCREEN: queue.Queue = queue.Queue(maxsize=500)
 
 
-def debug_log(msg: str):
-    line = f"{time.time():.3f} {msg}"
-    print(line)
-    with _LOG_LOCK:
+def _write_log_file():
+    while True:
+        line = _LOG_FILE.get()
         try:
             with open(cache_dir() / "livedub.log", "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except OSError:
             pass
+
+
+def _write_log_screen():
+    while True:
+        line = _LOG_SCREEN.get()
+        try:
+            print(line, flush=True)
+        except (OSError, ValueError):
+            pass
+
+
+for _fn in (_write_log_file, _write_log_screen):
+    threading.Thread(target=_fn, daemon=True).start()
+
+
+def debug_log(msg: str):
+    """Không bao giờ chặn nơi gọi: cửa sổ lệnh đang bôi chọn chữ thì Windows giữ print() lại, trước đây kéo theo
+    cả giao diện đứng hình. File và màn hình có luồng riêng nên màn hình kẹt thì file log vẫn được ghi."""
+    line = f"{time.time():.3f} {msg}"
+    _LOG_FILE.put(line)
+    try:
+        _LOG_SCREEN.put_nowait(line)
+    except queue.Full:
+        pass
+
+
+class _Same:
+    """Tập câu so bằng chính đối tượng (Cue so sánh theo nội dung nên không dùng `in list` được)."""
+
+    def __init__(self, items):
+        self.ids = {id(x) for x in items}
+
+    def __contains__(self, x):
+        return id(x) in self.ids
 
 
 class Controller(QObject):
@@ -87,6 +122,8 @@ class Controller(QObject):
         self.synth_busy: dict[int, float] = {}   # câu đang chờ giọng → lúc gửi (máy ngoài: nhiều câu cùng lúc)
         self.synth_failures: dict[int, int] = {}
         self.generation = 0
+        self._spoken: dict[tuple, str] = {}
+        self.text_epoch = 0          # tăng khi "Dịch lại": hoàn tác không lôi bản dịch cũ về
         self.translate_gen = 0
         self.in_flight: dict[int, int] = {}
         self.is_translating = False
@@ -97,6 +134,9 @@ class Controller(QObject):
         self.missed = 0
         self.lag_text = ""
         self.filter: WordFilter | None = None
+        self.keep_filter = None   # optional callable(sec: float) -> bool (True = đoạn xanh cần dịch/đọc)
+        self.ad_showing = False
+        self.translate_everything = False   # đang xuất video: dịch hết ngay, không chờ xem tới đâu
         self._status = 'Mở YouTube trong Chrome và bấm "Lồng tiếng" (nút trên thanh điều khiển video hoặc trong extension).'
 
         # Chờ giọng
@@ -104,6 +144,7 @@ class Controller(QObject):
         self.hold_paused_at: float | None = None
         self.hold_need = 1
         self.opening_rewound = True
+        self.media: tuple[str, dict] = ("", {})   # luồng video trang gửi kèm (RedNote), cho khung xem trước
         self.page_url = ""          # link trang video đang lồng tiếng (để tải video về)
         self.downloading = False
         self._dl_cancel = None
@@ -117,7 +158,9 @@ class Controller(QObject):
         # Hạ tiếng video gốc
         self.ducked = False
         self.duck_count = 0
-        self.sent_duck_volume = -1.0
+        self.sent_duck_volume = settings.duck_volume
+        self._duck_always = settings.duck_always
+        self._want_time: tuple[float, float, float] | None = None   # (mốc cần tua tới, hạn chờ, lúc gửi lệnh)
         self._unduck_token = 0
         self._last_progress = ""
 
@@ -220,7 +263,7 @@ class Controller(QObject):
 
     @property
     def duration(self) -> float:
-        return max(self.cues[-1].end if self.cues else 0, 1)
+        return max(self.store.length if self.store else 0, 1)
 
     # ================================================================ cài đặt / giọng
     def reload_voices(self):
@@ -271,12 +314,23 @@ class Controller(QObject):
         self.link.use(s.remote_host if s.compute == "remote" else "")
         self.scheduler.base_speed = s.speed
         self.scheduler.set_volume(s.volume)
-        if self.ducked and self.sent_duck_volume != s.duck_volume:   # đang hạ tiếng mà kéo thanh → áp dụng ngay
-            self.sent_duck_volume = s.duck_volume
-            self.bridge.send("duck", {"volume": s.duck_volume})
+        if self.sent_duck_volume != s.duck_volume:   # vừa kéo thanh → nghe được ngay
+            if self.ducked:
+                self.sent_duck_volume = s.duck_volume
+                self.bridge.send("duck", {"volume": s.duck_volume})
+            elif self.source == "chrome" and self.clock.playing:
+                self._duck()             # giữa hai câu: hạ thử cho nghe mức mới rồi trả lại
+                self._unduck(1.5)
+        if s.duck_always != self._duck_always:
+            self._duck_always = s.duck_always
+            if s.duck_always and self.clock.playing:
+                self._duck()
+            elif not s.duck_always and self.speaking_index is None:
+                self._unduck(0)
         self.scheduler.overflow = s.overflow
         self.filter = WordFilter() if s.live_filter else None
-        vk = f"{self.current_synth.voice_key}|{s.live_filter}"
+        PRON.native_on = s.en_native
+        vk = f"{self.current_synth.voice_key}|{s.live_filter}|{s.en_native}"
         if vk != self._last_voice_key:
             self._last_voice_key = vk
             self.clips.clear()
@@ -304,12 +358,13 @@ class Controller(QObject):
         if self.source == "chrome":
             self._leave_chrome()
         self.video_language = None
+        self.chrome_video_id = None      # có thể còn mã video của dự án vừa mở
         cues = [Cue(i, a, b, t) for i, (a, b, t) in enumerate(parsed)]
         self.page_url = ""
         self._load(cues, f"srt-{zlib.crc32(text.encode()):08x}", title)
         return True
 
-    def _load(self, cues: list[Cue], video_id: str, title: str):
+    def _load(self, cues: list[Cue], video_id: str, title: str, use_cache: bool = True):
         self.generation += 1
         self._cancel_translation()
         self.scheduler.stop_voice()
@@ -319,7 +374,7 @@ class Controller(QObject):
         self.lags, self.missed, self.lag_text = [], 0, ""
         self._unduck(0)
         st = CueStore(video_id, title, cues)
-        cached = st.load_cache(cache_dir(), self.s.cache_model_key)
+        cached = st.load_cache(cache_dir(), self.s.cache_model_key) if use_cache else 0
         self.reopened = cached > 0
         if cached:   # video đã dịch từ trước: ghi luôn file .srt (bản cũ chưa có tính năng này thì giờ mới có)
             st.write_srt(cache_dir())
@@ -336,13 +391,173 @@ class Controller(QObject):
         self.status = f"Đã nạp {len(st)} câu" + (f", có sẵn {cached} câu dịch trong cache." if cached else ".")
         self.start_translation()
 
+    def load_project(self, cues: list[Cue], store_id: str, title: str, video_id: str | None, page_url: str,
+                     language: str | None):
+        """Mở lại dự án: dùng đúng bản dịch trong dự án (không lấy cache đè lên câu đã sửa tay)."""
+        st = self.bridge.last_state
+        live = bool(video_id and st and st["videoId"] == video_id and time.monotonic() - self.bridge.last_state_at < 3)
+        if self.source == "chrome":
+            self._leave_chrome()
+        self.video_language = language
+        self._load(cues, store_id, title, use_cache=False)
+        self.page_url = page_url
+        # Video đang mở sẵn trong Chrome thì bám theo luôn. Chưa mở: chạy bằng đồng hồ của app, nhớ mã video để khi
+        # extension gửi đúng video này thì giữ nguyên các câu của dự án.
+        self.chrome_video_id = video_id
+        self.source = "chrome" if live else "manual"
+        self.changed.emit()
+
+    # ================================================================ sửa tay từng câu
+    def _cue_edited(self, i: int):
+        self.clips.pop(i, None)
+        self.synth_failures.pop(i, None)
+        try:
+            self.store.save_cache(cache_dir(), self.s.cache_model_key)
+        except OSError:
+            pass
+        self.cues_changed.emit()
+        self.prefetch()
+
+    def edit_cue(self, i: int, source: str, translation: str):
+        with self.lock:
+            c = self.store[i]
+            c.source = source or c.source
+            if translation != c.translation:
+                c.say = ""       # lời đã khác: cách đọc cũ không còn khớp
+            c.translation = translation
+            c.state = TRANSLATED if translation else SKIPPED
+            c.dropped = not translation
+        self._cue_edited(i)
+
+    def skip_cues(self, indices: list[int]):
+        with self.lock:
+            for i in indices:
+                self._drop(self.store[i])
+        self._save_cues()
+        self.cues_changed.emit()
+        self.prefetch()
+
+    # ------------------------------------------------------------------ chỉnh trên timeline
+    def _drop(self, c: Cue):
+        c.translation, c.state, c.dropped = "", SKIPPED, True
+
+    def _save_cues(self):
+        try:
+            self.store.save_cache(cache_dir(), self.s.cache_model_key)
+        except OSError:
+            pass
+
+    def _change_cues(self, change):
+        """Chạy change() rồi xếp lại câu theo giờ và đổi mọi chỗ đang nhớ số câu cho khớp."""
+        with self.lock:
+            change()
+            moved = self.store.resort()
+            self._renumber(moved)
+        self._save_cues()
+        self.cues_changed.emit()
+        self.prefetch()
+
+    def _renumber(self, moved: dict[int, int]):
+        for d in (self.clips, self.synth_failures, self.synth_busy, self.in_flight):
+            kept = {moved[k]: v for k, v in d.items() if k in moved}
+            d.clear()
+            d.update(kept)
+        self.scheduler.reindex(moved)
+
+    def retime_cues(self, changes: list[tuple[Cue, float, float]], fit: bool = False):
+        """Dời / kéo dài các câu: [(câu, bắt đầu, kết thúc)]. fit: giọng phải đọc vừa khối."""
+        def change():
+            for c, start, end in changes:
+                if c.orig is None and not c.added:
+                    c.orig = c.start
+                c.start, c.end = max(0.0, start), max(0.0, start) + max(0.2, end - start)
+                c.fit = c.fit or fit
+        self._change_cues(change)
+
+    def add_cue(self, start: float, text: str) -> Cue:
+        """Thêm một câu để đọc tại `start`. Độ dài khối ước theo độ dài lời (khoảng 14 chữ cái mỗi giây)."""
+        cue = Cue(-1, start, start + max(1.2, len(text) / 14), "", text, TRANSLATED, fixed=True, added=True)
+        self._change_cues(lambda: self.store.cues.append(cue))
+        return cue
+
+    def split_cue(self, c: Cue, t: float) -> Cue | None:
+        """Tách câu tại giây t, lời chia theo tỉ lệ ở khoảng trắng gần nhất. Trả về nửa sau."""
+        text = (c.translation or "").strip()
+        words = text.split()
+        if not c.is_translated or len(words) < 2 or not c.start + 0.2 <= t <= c.end - 0.2:
+            return None
+        want, run, k, best = (t - c.start) / c.duration * len(text), 0, 1, None
+        for n, w in enumerate(words[:-1], 1):
+            run += len(w) + 1
+            if best is None or abs(run - want) < best:
+                best, k = abs(run - want), n
+        second = Cue(-1, t, c.end, c.source, " ".join(words[k:]), c.state, fit=c.fit, fixed=True, added=True)
+
+        def change():
+            if c.orig is None and not c.added:
+                c.orig = c.start
+            c.end, c.translation, c.fixed, c.say = t, " ".join(words[:k]), True, ""
+            self.store.cues.append(second)
+        self._change_cues(change)
+        return second
+
+    def _remove(self, c: Cue):
+        self.store.cues[:] = [x for x in self.store.cues if x is not c]
+
+    def drop_cue(self, c: Cue):
+        """Bỏ một câu khỏi timeline: câu tự thêm thì xoá hẳn, câu của phụ đề thì thành "không đọc"."""
+        self._change_cues(lambda: self._remove(c) if c.added else self._drop(c))
+
+    _CUE_FIELDS = ("start", "end", "orig", "fit", "fixed", "added", "dropped", "source", "translation", "state", "say")
+
+    def cue_snapshot(self):
+        """Trạng thái các câu cho hoàn tác."""
+        st = self.store
+        if st is None:
+            return None
+        return st, self.text_epoch, tuple((c, *(getattr(c, f) for f in self._CUE_FIELDS)) for c in st.cues)
+
+    def restore_cues(self, snap):
+        """Quay về `snap`. Câu mới tách lời / mới dịch xong sau lúc đó thì giữ, chỉ lùi những gì người dùng đã chỉnh."""
+        if snap is None or snap[0] is not self.store:
+            return
+        _st, epoch, rows = snap
+        now = self.cue_snapshot()[2]
+        if epoch == self.text_epoch and now == rows:
+            return
+
+        def change():
+            listed = {id(r[0]) for r in rows}
+            self.store.cues[:] = [r[0] for r in rows] + [c for c in self.store.cues if id(c) not in listed and not c.added]
+            for n, c in enumerate(c for c in self.store.cues if c not in present):
+                c.id = -1 - n
+            for c, *values in rows:
+                old = dict(zip(self._CUE_FIELDS, values))
+                if old["state"] == PENDING and c.is_translated or epoch != self.text_epoch:
+                    for f in ("source", "translation", "state", "dropped", "say"):
+                        old.pop(f)
+                for f, v in old.items():
+                    setattr(c, f, v)
+        present = _Same(self.store.cues)
+        self._change_cues(change)
+
+    def voice_end(self, i: int) -> float | None:
+        """Giây video mà giọng câu i đọc xong (chưa có giọng thì None)."""
+        clip = self.valid_clip(i)
+        if clip is None:
+            return None
+        speed = self.scheduler.planned_speed(i, clip)
+        return self.store[i].start + clip.duration / speed * max(0.25, self.clock.rate)
+
     def retranslate(self):
         if not self.store:
             return
         self._cancel_translation()
         with self.lock:
+            self.text_epoch += 1
             for c in self.store.cues:
-                c.translation, c.state = None, PENDING
+                if not c.fixed:       # lời người dùng tự viết / tự chia thì giữ
+                    c.translation, c.state, c.dropped, c.say = None, PENDING, False, ""
         self.clips.clear()
         self.cues_changed.emit()
         self.start_translation()
@@ -450,8 +665,13 @@ class Controller(QObject):
     def _next_batch(self, store: CueStore, gen: int, worker: int = 0):
         """Lô kế tiếp chưa ai dịch: ưu tiên từ vị trí đang xem trở đi, xong thì quay lại câu phía trước.
         Trả về list chỉ số, "wait" hoặc "done". Gọi khi giữ self.lock."""
+        kf = self.keep_filter
         def open_(k):
-            return store[k].state == PENDING and self.in_flight.get(k) != gen
+            return (
+                store[k].state == PENDING
+                and self.in_flight.get(k) != gen
+                and (kf is None or kf(store[k].start))
+            )
         t = self.clock.time()
         n = len(store)
         frm = store.index_at_or_after(t)
@@ -462,7 +682,7 @@ class Controller(QObject):
             return "wait" if any(c.state == PENDING for c in store.cues) else "done"
         # Lồng tiếng Chrome với model trên máy này: đã dịch đủ xa (hoặc chỉ còn câu phía sau) → nghỉ, đỡ nóng máy.
         # Model ở máy khác (LM Studio qua mạng, TA-LiveSub Server) không tốn sức máy này → dịch luôn cả video.
-        far = self.s.tier == "lan" or self._translating_remote
+        far = self.s.tier == "lan" or self._translating_remote or self.translate_everything
         self.idle_batch = False
         if self.source == "chrome" and not far and (i < frm or store[i].start > t + self.TRANSLATE_AHEAD):
             # Đoạn sắp xem đã dịch đủ. "Dịch hết video khi rảnh": 1 luồng dịch nốt phần còn lại để lưu đủ bản dịch.
@@ -501,6 +721,8 @@ class Controller(QObject):
         with self.lock:
             for k, idx in enumerate(batch):
                 c = store[idx]
+                if c.state != PENDING:   # người dùng vừa sửa / bỏ qua câu này trong lúc chờ dịch: giữ bản của họ
+                    continue
                 c.translation = out[k]
                 c.state = TRANSLATED if out[k] else SKIPPED
         try:
@@ -514,7 +736,8 @@ class Controller(QObject):
     def _skip_failed_batch(self, store, batch):
         with self.lock:
             for idx in batch:
-                store[idx].state = SKIPPED
+                if store[idx].state == PENDING:
+                    store[idx].state = SKIPPED
         self.cues_changed.emit()
 
     def _translate_worker(self, gen, cancel, bt: BatchTranslator, worker: int):
@@ -533,20 +756,22 @@ class Controller(QObject):
                 if batch is not None:
                     for k in batch:
                         self.in_flight[k] = gen
+                    # Người dùng có thể dời câu trong lúc chờ dịch: giữ chính các câu, lúc cần mới hỏi số hiện tại
+                    held = [store[k] for k in batch]
+                    ctx, items = self._build_translation_batch(store, batch)
             if batch is None:
                 cancel.wait(1.0)
                 continue
             handed_off = False
             try:
                 i = batch[0]
-                ctx, items = self._build_translation_batch(store, batch)
                 what = "Dịch trước (lúc rảnh)" if idle else "Đang dịch"
                 self.set_status(f"{what} câu {i + 1}–{batch[-1] + 1} / {len(store)}…")
                 t0 = time.monotonic()
                 out = bt.translate(items, ctx, cancel=cancel)
                 if gen != self.translate_gen or cancel.is_set():
                     # Đã chuyển video / dịch lại trong lúc chờ: kết quả vẫn đúng cho video cũ → lưu vào cache của nó.
-                    self._save_orphan(store, batch, out, model_key)
+                    self._save_orphan(store, [c.id for c in held], out, model_key)
                     return
                 n_ok = sum(1 for x in out if x)
                 debug_log(f"dịch[{worker}]: lô {len(batch)} câu (từ câu {i}) trong {int((time.monotonic() - t0) * 1000)} ms"
@@ -555,7 +780,7 @@ class Controller(QObject):
                     self.set_status(f"Câu {i + 1}–{batch[-1] + 1}: chỉ có tiếng động, không cần đọc.")
                 # Giữ chỗ các câu tới khi apply chạy trên luồng giao diện để tránh luồng dịch kia dịch lại cùng lô.
                 handed_off = True
-                self.post(lambda b=batch, o=out: self._apply_translation_batch(store, gen, b, o, model_key))
+                self.post(lambda b=held, o=out: self._apply_translation_batch(store, gen, [c.id for c in b], o, model_key))
                 failures = 0
                 if idle:   # nhường máy cho giọng đọc giữa các lô dịch trước
                     cancel.wait(0.5)
@@ -568,12 +793,12 @@ class Controller(QObject):
                 debug_log(f"dịch[{worker}]: lỗi lô từ câu {batch[0]} ({type(e).__name__}): {e}")
                 self.set_status(f"Lỗi dịch: {e}")
                 if failures >= 3:   # bỏ lô lỗi để không kẹt cả video
-                    self.post(lambda b=batch: self._skip_failed_batch(store, b))
+                    self.post(lambda b=held: self._skip_failed_batch(store, [c.id for c in b]))
                     failures = 0
                 cancel.wait(1.0)
             finally:
                 if not handed_off:
-                    self._release_in_flight(gen, batch)
+                    self._release_in_flight(gen, [c.id for c in held])
 
     def _save_orphan(self, store, batch, out, model_key):
         try:
@@ -603,11 +828,56 @@ class Controller(QObject):
         threading.Thread(target=run, daemon=True).start()
 
     # ================================================================ tổng hợp giọng trước
+    _FILLER_RE = re.compile(
+        r"(?<!\w)(?:u+m+|u+h+|e+r+m+|h+m+|ừm+|ờm+)(?!\w)",
+        re.IGNORECASE,
+    )
+    _STUTTER_RE = re.compile(
+        r"(?<!\w)(hoặc|và|nhưng|thì|là|mà|nếu|của|cho|trong|trên|dưới|it|or|and|the|to|a)(?:\s+\1)+(?!\w)",
+        re.IGNORECASE,
+    )
+
     def speech_text(self, cue: Cue) -> str | None:
         if not cue.is_translated or not cue.translation:
             return None
-        s = self.filter.for_speech(cue.translation) if self.filter else cue.translation
+        if cue.say:
+            return cue.say       # người dùng tự viết cách đọc cho câu này
+        return self._speech_of(cue.translation)
+
+    def spoken_text(self, cue: Cue, default: bool = False) -> str:
+        """Lời giọng thật sự đọc, để hiện ở dải Cách đọc. default: bỏ qua phần người dùng tự viết."""
+        if not cue.is_translated or not cue.translation:
+            return ""
+        text = cue.say if cue.say and not default else self._speech_of(cue.translation)
+        kind = getattr(self.current_synth, "kind", "")
+        key = (text, kind, PRON.native_on, PRON._user_mtime, len(PRON.learned))
+        hit = self._spoken.get(key)
+        if hit is None:
+            if len(self._spoken) > 6000:
+                self._spoken.clear()
+            hit = self._spoken[key] = spoken_text(text or "", kind)
+        return hit
+
+    def set_say(self, cue: Cue, text: str):
+        """Cách đọc riêng cho một câu; rỗng = đọc theo phụ đề. Phụ đề không đổi."""
+        cue.say = " ".join(text.split())
+        self._cue_edited(cue.id)
+
+    def _speech_of(self, translation: str) -> str:
+        s = self.filter.for_speech(translation) if self.filter else translation
         s = re.sub(r"[<>«»]+", " ", s)   # ký hiệu đổi người nói còn sót: không đọc thành tiếng
+        s = self._FILLER_RE.sub(", ", s)  # thay từ đệm / ậm ừ (um, uh, erm, hmm, ừm, ờm) bằng nhịp nghỉ ngắn
+        s = self._STUTTER_RE.sub(r"\1", s)  # bỏ lặp từ kiểu nói đớt: "hoặc hoặc" -> "hoặc"
+        s = re.sub(r"(?:\s*,\s*){2,}", ", ", s)
+        s = re.sub(r"\s*,\s*(?=[,.!?]|$)", "", s)
+        s = re.sub(r"^[,\s]+", "", s)
+        s = re.sub(r"\s+([,.!?])", r"\1", s)
+        s = self._FILLER_RE.sub(", ", s)  # thay từ đệm / ậm ừ (um, uh, erm, hmm, ừm, ờm) bằng nhịp nghỉ ngắn
+        s = self._STUTTER_RE.sub(r"\1", s)  # bỏ lặp từ kiểu nói đớt: "hoặc hoặc" -> "hoặc"
+        s = re.sub(r"(?:\s*,\s*){2,}", ", ", s)
+        s = re.sub(r"\s*,\s*(?=[,.!?]|$)", "", s)
+        s = re.sub(r"^[,\s]+", "", s)
+        s = re.sub(r"\s+([,.!?])", r"\1", s)
         s = re.sub(r"\s{2,}", " ", s).strip()
         return s or None
 
@@ -627,6 +897,9 @@ class Controller(QObject):
         """Câu không cần / không thể có giọng: bị bỏ, dịch rỗng, tổng hợp hỏng mãi, hoặc đã trôi qua mà chưa dịch."""
         c = st[k]
         if c.state == SKIPPED:
+            return True
+        kf = self.keep_filter
+        if kf is not None and not kf(c.start):
             return True
         if c.is_translated:
             return self.speech_text(c) is None or self.synth_failures.get(k, 0) >= 2
@@ -651,8 +924,10 @@ class Controller(QObject):
                 return
         t = self.clock.time()
         frm = self.scheduler.next_index
-        for k in [k for k in self.clips if k < frm - 2]:   # bỏ giọng câu đã qua cho đỡ RAM
-            del self.clips[k]
+        # Giữ cache giọng tới 150 câu gần vị trí đang phát để tua lùi/tới không phải tổng hợp lại (không trễ).
+        if len(self.clips) > 150:
+            for k in sorted(self.clips, key=lambda idx: abs(idx - frm), reverse=True)[:len(self.clips) - 150]:
+                del self.clips[k]
         ready, i, looked = 0, frm, 0
         while i < len(st) and looked < self.PREFETCH_COUNT:
             cue = st[i]
@@ -671,18 +946,22 @@ class Controller(QObject):
                 i += 1
                 continue
             busy[i] = time.monotonic()
-            gen, idx = self.generation, i
+            gen = self.generation
 
-            def done(clip, gen=gen, idx=idx, key=key):
+            def done(clip, gen=gen, cue=cue, key=key):
                 if clip is not None:   # làm sẵn bản co giãn theo tốc độ dự kiến (trên luồng giọng, không chặn giao diện)
                     try:
-                        clip.at_rate(self.scheduler.planned_speed(idx, clip))
+                        clip.at_rate(self.scheduler.planned_speed(cue.id, clip))
                     except Exception:   # noqa: BLE001
                         pass
 
                 def apply():
                     if gen != self.generation:
                         return   # đã nạp phụ đề khác: synth_busy đã được xoá lúc nạp
+                    idx = cue.id     # số hiện tại: câu có thể vừa được dời
+                    if idx >= len(st) or st[idx] is not cue:
+                        self.prefetch()
+                        return       # câu đã bị xoá trong lúc chờ giọng
                     self.synth_busy.pop(idx, None)
                     if clip is not None:
                         self.clips[idx] = (key, clip)
@@ -831,14 +1110,23 @@ class Controller(QObject):
         """Từ tiếng Anh mới trong bản dịch → nhờ model dịch trên máy phiên âm một lần (chạy nền), nhớ mãi."""
         if self.s.tier != "fast" or self.s.compute == "remote":
             return
+        if self.s.en_native and getattr(self.current_synth, "kind", "") == "vieneu":
+            return       # VieNeu tự đọc được từ lạ, chuẩn hơn phiên âm do model dịch đoán
         words = PRON.unknown_words(texts)
         if words:
             PRON.learn_async(words, LLAMA.base_url.rsplit("/v1", 1)[0])
 
+    def set_reading(self, word: str, reading: str):
+        """Người dùng sửa cách đọc một từ: ghi vào từ điển, tạo lại giọng các câu có từ đó."""
+        PRON.set_reading(word, reading)
+        self.clips.clear()
+        self.prefetch()
+        self.cues_changed.emit()
+
     def _asr_model_dir(self) -> str | None:
         """SenseVoice cho Trung / Anh / Nhật / Hàn (ngôn ngữ gốc đã chọn); "Ngôn ngữ khác" thì dùng Whisper."""
-        if self.s.language == "auto":
-            return None
+        if self.s.language == "auto" and not (self.chrome_video_id or "").startswith(("xhs_", "bili_")):
+            return None     # RedNote / Bilibili gần như luôn là tiếng Trung: SenseVoice nghe đúng hơn Whisper small
         return sensevoice_dir(self.s.data_roots())
 
     def _start_buffer(self) -> int:
@@ -854,6 +1142,8 @@ class Controller(QObject):
             return
         t = self.clock.time()
         now = time.monotonic()
+        if self._want_time is not None and now <= self._want_time[1]:
+            return      # chờ trang tua xong rồi mới tính đủ giọng hay chưa
         if self.hold_paused_at is not None:
             ready, total, nxt = self.voiced_ahead_from(t, self.hold_need)
             # Còn nhích (nạp model, dịch thêm, có thêm giọng) thì cứ chờ; đứng yên hẳn 2 phút mới cho phát.
@@ -924,6 +1214,8 @@ class Controller(QObject):
         why = "mở lại video đã dịch" if restart else "mở video"
         debug_log(f"{why}: đang ở {t:.1f} s, tua về {target:.1f} s để đọc từ câu nói đầu")
         self.bridge.send("seek", {"time": target})
+        now = time.monotonic()
+        self._want_time = (target, now + 2.5, now)
         self.clock.seek(target)
         self.scheduler.resync()
         return True
@@ -1009,17 +1301,21 @@ class Controller(QObject):
         url = v["url"]
         media_url = v.get("mediaUrl") or ""
         media_headers = v.get("mediaHeaders") or {}
+        self.media = (media_url, media_headers)
         fallback_title = v["title"]
         safe_vid = re.sub(r"[^A-Za-z0-9_.-]+", "_", vid)[:80]
         srt_cache = cache_dir() / "url_srt" / f"{safe_vid}.json"
         debug_log(f"bridge: video_url {vid} -> {url}" + (f" (direct media)" if media_url else ""))
+
+        asr_dir = self._asr_model_dir()
+        engine = "sensevoice" if asr_dir else "whisper"
 
         def save_srt_cache(segs, offset, complete):
             """Lưu lời đã tách sau mỗi đoạn: đóng clip giữa chừng, mở lại thì không phải tách lại từ đầu."""
             try:
                 srt_cache.parent.mkdir(parents=True, exist_ok=True)
                 tmp = srt_cache.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"videoId": vid, "title": fallback_title, "complete": complete,
+                tmp.write_text(json.dumps({"videoId": vid, "title": fallback_title, "complete": complete, "asr": engine,
                                            "offset": offset, "segs": list(segs),
                                            "srt": _segs_srt(list(segs), 1) if segs else ""}, ensure_ascii=False), "utf-8")
                 tmp.replace(srt_cache)
@@ -1033,6 +1329,9 @@ class Controller(QObject):
                     try:
                         cached = json.loads(srt_cache.read_text("utf-8"))
                         srt_text = cached.get("srt") or ""
+                        if asr_dir and vid.startswith(("xhs_", "bili_")) and cached.get("asr") != engine:
+                            srt_text = ""       # lời cũ do Whisper nghe, sai nhiều chữ Hán → nghe lại bằng SenseVoice
+                            debug_log(f"video_url {vid}: bỏ lời cũ của Whisper, nghe lại bằng SenseVoice")
                         ext_title = cached.get("title") or ""
                         if srt_text:
                             def apply_cached():
@@ -1072,7 +1371,7 @@ class Controller(QObject):
                         try:
                             srt_cache.parent.mkdir(parents=True, exist_ok=True)
                             srt_cache.write_text(
-                                json.dumps({"videoId": vid, "title": ext_title or fallback_title, "complete": True,
+                                json.dumps({"videoId": vid, "title": ext_title or fallback_title, "complete": True, "asr": engine,
                                             "srt": full_srt}, ensure_ascii=False),
                                 "utf-8",
                             )
@@ -1111,7 +1410,7 @@ class Controller(QObject):
                                 if c.state == PENDING and is_sound_tag(c.source):
                                     c.state = SKIPPED
                             with self.lock:
-                                self.store.append_cues(new_cues)
+                                self._renumber(self.store.append_cues(new_cues))
                             self.cues_changed.emit()
                             if not self.is_translating:
                                 self.start_translation()
@@ -1129,7 +1428,7 @@ class Controller(QObject):
                     resume_segs=resume_segs,
                     resume_offset=resume_offset,
                     on_progress=lambda segs, off: save_srt_cache(segs, off, False),
-                    asr_model_dir=self._asr_model_dir(),
+                    asr_model_dir=asr_dir,
                 )
             except Exception as exc:
                 err_msg = str(exc)
@@ -1151,7 +1450,9 @@ class Controller(QObject):
         threading.Thread(target=worker, daemon=True).start()
 
     def _handle_video(self, v: dict):
-        self.source = "chrome"
+        if self.source != "chrome":
+            self.source = "chrome"
+            self.changed.emit()
         if not v["cues"]:
             self._leave_chrome()
             self.source = "chrome"
@@ -1171,7 +1472,7 @@ class Controller(QObject):
             merged = merge_manual(frags, cjk)
         cues = [Cue(i, a, b, t) for i, (a, b, t) in enumerate(merged)]
         # Cùng video, cùng phụ đề (extension gửi lại khi nối lại): giữ nguyên, không dịch lại.
-        if v["videoId"] == self.chrome_video_id and self.store and len(self.store) == len(cues) and self.video_language == lang:
+        if v["videoId"] == self.chrome_video_id and self.store and sum(not q.added for q in self.store.cues) == len(cues) and self.video_language == lang:
             return
         self.video_language = lang
         self.chrome_video_id = v["videoId"]
@@ -1191,12 +1492,33 @@ class Controller(QObject):
     def _handle_state(self, st: dict):
         if self.source != "chrome" or st["videoId"] != self.chrome_video_id:
             return
+        self.ad_showing = bool(st.get("adShowing"))
+        if self.ad_showing:   # thời gian gửi kèm là của quảng cáo (0, 1, 2… giây), không phải của video
+            self.clock.pause()
+            return
+        if self._want_time is not None and not self._reached_wanted(st):
+            return
         if self.expect_playing is not None:
             if st["playing"] == self.expect_playing or time.monotonic() > self.expect_until:
                 self.expect_playing = None
             else:
                 return
         self.clock.sync(st["time"], st["playing"], st["rate"])
+
+    def _reached_wanted(self, st: dict) -> bool:
+        """Vừa bảo trang tua về đầu mà trang còn báo chỗ cũ: tin gửi trước khi kịp tua, hoặc RedNote bỏ qua lệnh.
+        Bỏ qua tin đó và gửi lại lệnh tua; quá hạn thì đành theo vị trí thật của trang."""
+        target, until, sent = self._want_time
+        now = time.monotonic()
+        if abs(st["time"] - target) <= 1.5 or now > until:
+            if now > until:
+                debug_log(f"trang không chịu tua về {target:.1f} s, đọc từ {st['time']:.1f} s")
+            self._want_time = None
+            return True
+        if now - sent > 0.5:
+            self._want_time = (target, until, now)
+            self.bridge.send("seek", {"time": target})
+        return False
 
     def _handle_gone(self, vid: str):
         if self.source != "chrome" or (vid and vid != self.chrome_video_id):
@@ -1208,9 +1530,11 @@ class Controller(QObject):
         self.generation += 1
         self._cancel_translation()
         self.scheduler.stop_voice()
+        self._want_time = None
         self.scheduler.store = None
         self.clock.set(self.clock.time(), False, self.clock.rate)
         self.chrome_video_id = None
+        self.ad_showing = False
         self._fb_loading_vid = None
         self.start_hold = False
         self.hold_paused_at = None
@@ -1237,6 +1561,8 @@ class Controller(QObject):
         def run():
             if tok != self._unduck_token or not self.ducked or self.speaking_index is not None:
                 return
+            if self.s.duck_always and self.source == "chrome" and self.chrome_video_id:
+                return      # giữ nhỏ suốt; rời video (_leave_chrome) mới trả tiếng
             self.ducked = False
             self.bridge.send("unduck")
         if delay <= 0:
